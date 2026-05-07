@@ -1,5 +1,7 @@
 # Kompass
 
+> Status: Pre-implementation. The architecture and directory layout below describe the target structure — code will land in subsequent commits.
+
 **AI Engagement Copilot for Consulting Projects**
 
 Kompass sits alongside a consultant's existing tools (Teams, Outlook, Azure DevOps) and automates the admin work across the project lifecycle — from kickoff meeting to final delivery. AI drafts, human approves.
@@ -68,10 +70,10 @@ FastAPI Backend
 
 ### Backend
 
-```bash
+```powershell
 cd backend
 python -m venv venv
-source venv/bin/activate        # Windows: venv\Scripts\activate
+.\venv\Scripts\Activate.ps1     # macOS/Linux: source venv/bin/activate
 pip install -r requirements.txt
 
 # Start Qdrant
