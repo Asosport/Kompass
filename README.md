@@ -73,15 +73,14 @@ FastAPI Backend
 ```powershell
 cd backend
 python -m venv venv
-.\venv\Scripts\Activate.ps1     # macOS/Linux: source venv/bin/activate
+.\venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
-# Start Qdrant
 docker run -d -p 6333:6333 qdrant/qdrant
-
-# Run the server
 uvicorn app.main:app --reload --port 8000
 ```
+
+> On macOS/Linux, activate the venv with `source venv/bin/activate` instead.
 
 ### Frontend
 
@@ -93,7 +92,13 @@ npm run dev
 
 ### Environment Variables
 
-Create a `.env` file in the backend directory:
+Copy the example file and fill in your keys:
+
+```powershell
+Copy-Item backend\.env.example backend\.env
+```
+
+Required variables (see [`backend/.env.example`](backend/.env.example)):
 
 ```env
 ANTHROPIC_API_KEY=sk-ant-...
@@ -138,6 +143,10 @@ kompass/
 │   └── DEMO_SCRIPT.md
 └── README.md
 ```
+
+## Contributing
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the branching model and PR workflow. Open tech-stack trade-offs are tracked in [`docs/TECH_STACK.md`](docs/TECH_STACK.md).
 
 ## Team
 
