@@ -139,7 +139,7 @@ kompass/
 
 ## Team
 
-Built during a 4-week Sogeti internship (Weeks 18–21) by a team of 2.
+Built during a 4-week Sogeti internship (Weeks 18–21) by a team of 2 (Lawer & Melvin).
 
 ## License
 
