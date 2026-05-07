@@ -1,0 +1,50 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+venv/
+.venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# Node
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+.next/
+.cache/
+frontend/dist/
+frontend/build/
+
+# Env files (allow examples)
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Editors / IDEs
+.vscode/
+.idea/
+
+# OS
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Project-specific
+data/sample_meetings/*.mp3
+data/sample_meetings/*.wav
+data/sample_meetings/*.m4a
+data/sample_meetings/*.mp4
+qdrant_storage/
+*.log
