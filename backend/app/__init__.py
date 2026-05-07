@@ -1,0 +1,2 @@
+"""Kompass backend application package."""
+
