@@ -59,13 +59,15 @@ Active work goes here. Format: `- @handle  Task name  (branch: handle/short-slug
 
 ### Week 19 Backlog
 
-- [ ] @<owner>  `backend/app/transcription.py` — Whisper or Azure Speech wrapper, returns segments with timestamps
+- [ ] @<owner>  `backend/app/transcription.py` — Whisper or Azure Speech wrapper, **streaming**: `async def stream_transcribe(chunks) -> AsyncIterator[TranscriptSegment]` with timestamps and `source` label (`consultant` / `client`)
 - [ ] @<owner>  `backend/app/vectorstore.py` — Qdrant client + collection bootstrap + upsert/search helpers
-- [ ] @<owner>  `backend/app/agents/listener.py` — transcript + document ingestion via unstructured.io
+- [ ] @<owner>  `backend/app/agents/listener.py` — **streaming** consumer of `TranscriptSegment`s, emits rolling `ListenerContext`; document ingestion via unstructured.io stays one-shot
 - [ ] @<owner>  `backend/app/agents/clarifier.py` — prioritized clarification questions (hero feature)
-- [ ] @<owner>  `backend/app/orchestrator.py` — wire Listener -> Clarifier, stream events
-- [ ] @<owner>  Frontend: meeting view with live clarification panel over SSE
+- [ ] @<owner>  `backend/app/orchestrator.py` — wire Listener -> Clarifier, stream events; **debounced re-clarify loop** (every ~25s of new transcript or ~400 new tokens) with embedding-based dedup of already-emitted questions
+- [ ] @<owner>  Frontend: meeting view with live clarification panel over SSE, **plus live audio capture** (mic via `getUserMedia` + system audio via `getDisplayMedia({ audio: true, video: true })`, two labelled streams sent over WebSocket as 16 kHz mono PCM chunks)
 - [ ] @<owner>  One sample meeting recording dropped in `data/sample_meetings/` for manual testing
+- [ ] @lawer  `backend/app/main.py` — add `/ws/audio/{meeting_id}` WebSocket endpoint for inbound PCM chunks (decided: A2 audio capture, see [TECH_STACK.md](TECH_STACK.md#4-audio-capture-path-browser-getusermedia--getdisplaymedia))
+- [ ] @melvin  `docs/TECH_STACK.md` — resolve the Transcription decision with @lawer; the streaming trigger has fired (see [section 1](TECH_STACK.md#1-transcription--whisper-vs-azure-speech)). Choose between chunked `faster-whisper` (local, privacy-clean) and Azure Speech (true streaming, cloud) before either of you touches `transcription.py`
 
 ### Week 19 Done
 
