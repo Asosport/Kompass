@@ -6,9 +6,10 @@ The goal is not to decide upfront — it is to make the trade-off explicit so we
 
 | Decision | Status | Current default (prototyping) | Decision trigger |
 |---|---|---|---|
-| Transcription | Undecided | Whisper API | Whether the Clarification Agent demo runs *during* or *after* a meeting |
+| Transcription | **Trigger fired 2026-05-08, choice pending** — see [section 1](#1-transcription--whisper-vs-azure-speech) | Whisper API | Whether the Clarification Agent demo runs *during* or *after* a meeting |
 | Orchestration | Undecided | Custom + Pydantic | When the second non-linear agent path appears |
 | Cheap LLM | Undecided | Claude Haiku | First cost report after week 2 |
+| Audio capture path | **Decided 2026-05-08: A2 (browser `getUserMedia` + `getDisplayMedia`)** — see [section 4](#4-audio-capture-path-browser-getusermedia--getdisplaymedia) | n/a | n/a (decision made up front to enable real-time UX) |
 
 ---
 
@@ -46,6 +47,8 @@ Low if we hide transcription behind a single `transcription.py` interface from d
 ### Decision trigger
 
 Decide **before** building the Clarification Agent's real-time UX. If the demo is recorded-and-replayed (post-meeting), Whisper is fine forever. If we want partial transcripts streaming into the UI mid-meeting, switch to Azure Speech.
+
+> **2026-05-08 — trigger fired.** With audio capture set to A2 (see [section 4](#4-audio-capture-path-browser-getusermedia--getdisplaymedia)), the Clarification Agent runs *during* the meeting on a rolling window, so the streaming branch of the trigger applies. We still have two viable answers: chunked `faster-whisper` running locally on the consultant's laptop (cheap, fully on-device, fakes streaming with 5–10 s sliding chunks) vs Azure Speech (true streaming, paid, audio leaves the laptop). Choice owner: @melvin to align with @lawer before either touches `backend/app/transcription.py`. Tracked as a Week 19 backlog task.
 
 ---
 
@@ -115,6 +118,52 @@ Very low if we wrap LLM calls behind a thin `llm.py` (`def cheap(prompt: str, *,
 ### Decision trigger
 
 Run with Haiku through week 2. If the **first cost report** shows cheap-task spend dominates the bill (>40%), switch to GPT-4o-mini. Otherwise, single-vendor simplicity wins.
+
+---
+
+## 4. Audio capture path — browser `getUserMedia` + `getDisplayMedia`
+
+Kompass is a local-only product (no Teams bot, no Outlook plugin, see [PROJECT_BRIEF.md](PROJECT_BRIEF.md)). The hero feature — real-time clarification — needs live audio anyway. The question is *how* the consultant's laptop hears the meeting.
+
+Three options were on the table:
+
+### A1 — Browser microphone only
+
+Frontend grabs only `navigator.mediaDevices.getUserMedia({ audio: true })` and streams it to FastAPI over WebSocket. Cheapest to build (~2–3 days) and stays on the existing Vite + FastAPI stack. The deal-breaker: the laptop mic only picks up the client's voice through the speakers, which is muddy and degrades clarification quality.
+
+### A2 — Browser mic + system audio via `getDisplayMedia` *(chosen)*
+
+Frontend grabs both:
+- `navigator.mediaDevices.getUserMedia({ audio: true })` for the consultant's voice (labelled `consultant`).
+- `navigator.mediaDevices.getDisplayMedia({ audio: true, video: true })` with the user picking the Teams window — labelled `client`. (Chrome requires `video: true` even when only audio is wanted.)
+
+Both streams are downsampled to 16 kHz mono PCM in an `AudioWorklet` and posted to `/ws/audio/{meeting_id}` as labelled chunks. The backend trusts the `source` label, so we get free per-speaker attribution without running a diarization model.
+
+**Why we picked this**
+
+- Keeps the "responsive / live clarification" UX the validation interviews asked for.
+- No bot in the meeting. The client never sees an extra participant — addresses the trust problem with new customers.
+- No Microsoft Graph / Teams app registration, no IT approval cycle.
+- Same stack as today: FastAPI + Vite + SSE, plus one new WebSocket endpoint. No native code.
+- Privacy story is clean: with `faster-whisper` running locally, audio never leaves the consultant's laptop except for LLM calls on the extracted text.
+
+**Constraints we accept**
+
+- Browser support: Chrome / Edge on Windows and macOS. Firefox and Safari are out. Sogeti consultants are on Edge, so this is fine. **Document it as a hard requirement in the README.**
+- The consultant clicks "share Teams window with audio" once at meeting start. We treat this as the consent moment and pair it with a UI banner ("Kompass is listening — please disclose to your client").
+- If the browser tab is backgrounded, the `AudioWorklet` throttles. Demo guidance: keep the tab visible. v1 (Tauri) fixes this.
+
+### A3 — Tauri / Electron desktop app with native loopback
+
+True OS-level system audio capture (WASAPI loopback on Windows, CoreAudio on macOS), distributable as `.exe` / `.app`. This is what the post-internship v1 should be. Roughly a week of native code plus packaging pain — out of scope for the 4-week build. **Parked, not killed.**
+
+### Switching cost
+
+Low for A1 ↔ A2 (one extra `getDisplayMedia` call in the frontend, no backend change). High for A2 → A3 (new desktop shell, native audio module, code-signing, installer). The WebSocket protocol between frontend and backend is identical across A1/A2/A3, so all the backend work done now carries forward to a Tauri shell later.
+
+### Decision
+
+**A2, chosen 2026-05-08.** The streaming-transcription decision (section 1) is now downstream of this; resolve it before writing `backend/app/transcription.py`.
 
 ---
 
