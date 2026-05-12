@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import AudioCapture from "../components/AudioCapture";
 import ClarificationPanel, { type StreamEvent } from "../components/ClarificationPanel";
 
 const API_BASE = "http://localhost:8000";
@@ -69,7 +70,9 @@ export default function MeetingPage() {
   };
 
   return (
-    <div className="mx-auto grid max-w-5xl gap-6 p-6 lg:grid-cols-[1fr_1fr]">
+    <div className="mx-auto max-w-5xl space-y-6 p-6">
+      <AudioCapture meetingId={meetingId} />
+      <div className="grid gap-6 lg:grid-cols-[1fr_1fr]">
       <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
         <h2 className="text-lg font-semibold text-slate-900">Meeting input</h2>
         <p className="mt-1 text-sm text-slate-600">Kick off a placeholder orchestrator run.</p>
@@ -105,6 +108,7 @@ export default function MeetingPage() {
       </section>
 
       <ClarificationPanel events={events} />
+      </div>
     </div>
   );
 }
