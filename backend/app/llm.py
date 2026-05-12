@@ -111,3 +111,38 @@ async def cheap(
         schema=schema,
         max_tokens=max_tokens,
     )
+
+
+# ---------------------------------------------------------------------------
+# Plain-text helpers used by Lawer's agents (communicator / status / synthesizer).
+# Kept alongside the structured `reason`/`cheap` API so both lanes share one client.
+# ---------------------------------------------------------------------------
+
+MODEL_SONNET = "claude-sonnet-4-6"
+MODEL_HAIKU = "claude-haiku-4-5-20251001"
+
+
+async def _plain_call(*, model: str, system: str, user: str, max_tokens: int) -> str:
+    client = _client_or_none()
+    if client is None:
+        raise RuntimeError(
+            "LLM call attempted without ANTHROPIC_API_KEY set. "
+            "Check llm.LLM_AVAILABLE before calling."
+        )
+    response = await client.messages.create(
+        model=model,
+        max_tokens=max_tokens,
+        system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+        messages=[{"role": "user", "content": user}],
+    )
+    return response.content[0].text
+
+
+async def call_sonnet(system: str, user: str, *, max_tokens: int = 2048) -> str:
+    """Plain-text Sonnet call. Use `reason()` instead when you need structured output."""
+    return await _plain_call(model=MODEL_SONNET, system=system, user=user, max_tokens=max_tokens)
+
+
+async def call_haiku(system: str, user: str, *, max_tokens: int = 1024) -> str:
+    """Plain-text Haiku call. Use `cheap()` instead when you need structured output."""
+    return await _plain_call(model=MODEL_HAIKU, system=system, user=user, max_tokens=max_tokens)
