@@ -3,11 +3,12 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
 from app.orchestrator import stream_run
+from app.transcription import transcribe
 
 app = FastAPI(title="Kompass API", version="0.1.0")
 
@@ -45,4 +46,26 @@ async def clarifications_stream(
         yield _encode_sse("done", {"message": "Stream finished."})
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+@app.websocket("/ws/audio/{meeting_id}")
+async def audio_stream(websocket: WebSocket, meeting_id: str) -> None:
+    """Accepts raw 16 kHz mono PCM chunks from the frontend and forwards them to transcription."""
+    await websocket.accept()
+    try:
+        while True:
+            chunk: bytes = await websocket.receive_bytes()
+            segments = await transcribe(chunk)
+            for seg in segments:
+                await websocket.send_json(
+                    {
+                        "meeting_id": meeting_id,
+                        "speaker": seg.speaker,
+                        "text": seg.text,
+                        "start": seg.start_seconds,
+                        "end": seg.end_seconds,
+                    }
+                )
+    except WebSocketDisconnect:
+        pass
 
