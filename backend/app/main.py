@@ -49,13 +49,21 @@ async def clarifications_stream(
 
 
 @app.websocket("/ws/audio/{meeting_id}")
-async def audio_stream(websocket: WebSocket, meeting_id: str) -> None:
-    """Accepts raw 16 kHz mono PCM chunks from the frontend and forwards them to transcription."""
+async def audio_stream(
+    websocket: WebSocket,
+    meeting_id: str,
+    source: str = Query(default="consultant"),
+) -> None:
+    """Accepts raw 16 kHz mono PCM chunks from the frontend.
+
+    Query param ?source=consultant|client lets the frontend label each stream.
+    Open two connections (one per source) from the AudioWorklet.
+    """
     await websocket.accept()
     try:
         while True:
             chunk: bytes = await websocket.receive_bytes()
-            segments = await transcribe(chunk)
+            segments = await transcribe(chunk, source=source)
             for seg in segments:
                 await websocket.send_json(
                     {
