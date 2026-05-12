@@ -1,25 +1,77 @@
 from __future__ import annotations
 
+import asyncio
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from functools import lru_cache
+
+import numpy as np
+
+SAMPLE_RATE = 16_000
+# Accumulate this many seconds of PCM before sending a chunk to Whisper.
+# Shorter = more responsive, but worse accuracy on sentence boundaries.
+_CHUNK_SECONDS = 5
+_CHUNK_SAMPLES = SAMPLE_RATE * _CHUNK_SECONDS
 
 
 @dataclass(slots=True)
 class TranscriptSegment:
-    speaker: str
+    speaker: str  # 'consultant' or 'client' — set by the caller / WebSocket source label
     text: str
     start_seconds: float
     end_seconds: float
 
 
-async def transcribe(audio_bytes: bytes) -> list[TranscriptSegment]:
-    """Placeholder transcription implementation."""
-    size_hint = len(audio_bytes)
-    return [
-        TranscriptSegment(
-            speaker="speaker_1",
-            text=f"Placeholder transcript for {size_hint} bytes.",
-            start_seconds=0.0,
-            end_seconds=5.0,
-        )
-    ]
+@lru_cache(maxsize=1)
+def _model():  # type: ignore[return]
+    from faster_whisper import WhisperModel  # noqa: PLC0415
 
+    return WhisperModel("base", device="cpu", compute_type="int8")
+
+
+def _pcm_to_float(pcm_bytes: bytes) -> np.ndarray:
+    return np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+
+
+def _run_whisper(audio: np.ndarray) -> list[tuple[str, float, float]]:
+    segments, _ = _model().transcribe(audio, beam_size=5)
+    return [(seg.text.strip(), seg.start, seg.end) for seg in segments]
+
+
+async def stream_transcribe(
+    chunks: AsyncIterator[tuple[str, bytes]],
+) -> AsyncIterator[TranscriptSegment]:
+    """Consume (source_label, pcm_bytes) pairs and yield TranscriptSegments.
+
+    Accumulates _CHUNK_SECONDS of audio per source before sending to Whisper,
+    faking real-time with a sliding window. Swap _run_whisper for Azure Speech
+    SDK if true streaming is needed later.
+    """
+    buffers: dict[str, list[bytes]] = {}
+
+    async for source, pcm_bytes in chunks:
+        buf = buffers.setdefault(source, [])
+        buf.append(pcm_bytes)
+
+        accumulated = b"".join(buf)
+        if len(accumulated) // 2 < _CHUNK_SAMPLES:
+            continue
+
+        audio = _pcm_to_float(accumulated)
+        buffers[source] = []
+
+        results = await asyncio.to_thread(_run_whisper, audio)
+        for text, start, end in results:
+            if text:
+                yield TranscriptSegment(speaker=source, text=text, start_seconds=start, end_seconds=end)
+
+
+async def transcribe(audio_bytes: bytes, source: str = "speaker_1") -> list[TranscriptSegment]:
+    """One-shot transcription for a complete audio buffer (used by the WebSocket endpoint)."""
+    audio = _pcm_to_float(audio_bytes)
+    results = await asyncio.to_thread(_run_whisper, audio)
+    return [
+        TranscriptSegment(speaker=source, text=text, start_seconds=start, end_seconds=end)
+        for text, start, end in results
+        if text
+    ]
