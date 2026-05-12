@@ -35,7 +35,7 @@ async def clarifications_stream(
     transcript: str = Query(default="Kickoff meeting transcript placeholder."),
 ) -> StreamingResponse:
     async def event_stream() -> AsyncIterator[str]:
-        async for event in stream_run(meeting_id=meeting_id, transcript_text=transcript):
+        async for event in stream_run(meeting_id=meeting_id, transcript_source=transcript):
             payload = {
                 "source": event.source,
                 "message": event.message,
