@@ -67,7 +67,10 @@ async def _structured_call(
 
     for block in response.content:
         if getattr(block, "type", None) == "tool_use" and block.name == _STRUCTURED_TOOL_NAME:
-            return schema.model_validate(block.input)
+            raw = block.input
+            if isinstance(raw, dict):
+                return schema.model_validate(raw)
+            return schema.model_validate_json(str(raw))
 
     raise RuntimeError(
         f"Anthropic response did not include a '{_STRUCTURED_TOOL_NAME}' tool_use block."
@@ -79,7 +82,7 @@ async def reason(
     system: str,
     user: str,
     schema: type[BaseModelT],
-    max_tokens: int = 1024,
+    max_tokens: int = 2048,
 ) -> BaseModelT:
     """Run a reasoning-grade call (Claude Sonnet 4.5) with structured output."""
     return await _structured_call(

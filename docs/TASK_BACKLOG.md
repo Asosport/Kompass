@@ -12,12 +12,10 @@ Single source of truth for what Lawer and Melvin are working on. Keep it short, 
 
 ## Ownership map
 
-The architecture in [README.md](../README.md) splits cleanly along these lines. Stay inside your zone unless you've coordinated.
-
 | Area | Owner | Files |
 |---|---|---|
 | Frontend (React, Tailwind, shadcn, SSE client) | `@melvin` | `frontend/**` |
-| FastAPI shell + SSE endpoints | `@lawer` | `backend/app/main.py` |
+| FastAPI shell + SSE endpoints | `@lawer` | `backend/app/main.py`, `backend/app/routes/**` |
 | Orchestrator (agent coordination) | `@melvin` | `backend/app/orchestrator.py` |
 | Listener Agent | `@lawer` | `backend/app/agents/listener.py` |
 | Clarification Agent (hero feature) | `@melvin` | `backend/app/agents/clarifier.py` |
@@ -31,77 +29,62 @@ The architecture in [README.md](../README.md) splits cleanly along these lines. 
 | Requirements / dependencies | shared, coordinate | `backend/requirements.txt`, `frontend/package.json` |
 | Docs | either | `docs/**`, `README.md` |
 
-Replace `@<owner>` with `@lawer` or `@melvin` once you've agreed on the split.
-
 ## In Progress
 
-Active work goes here. Format: `- @handle  Task name  (branch: handle/short-slug)`.
-
-- _none yet_
+- _none_
 
 ## Week 18 — Foundations
-
-### Week 18 Backlog
-
-- [ ] @lawer  Repo scaffolding: create `backend/`, `frontend/`, `data/sample_meetings/` skeletons
-- [ ] @lawer  `backend/requirements.txt` with FastAPI, Pydantic, qdrant-client, anthropic, openai, unstructured, python-docx
-- [ ] @lawer  `backend/app/main.py` FastAPI app with `/health` and one SSE endpoint stub
-- [ ] @melvin  Frontend shell: Vite + React + Tailwind + shadcn/ui, one empty page wired up
-- [ ] @lawer  `docker-compose.yml` (or run command) for Qdrant on port 6333
-- [ ] @lawer  `backend/.env.example` with `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `QDRANT_HOST`, `QDRANT_PORT`
-- [ ] @lawer  Confirm CI passes on a trivial backend + frontend change
 
 ### Week 18 Done
 
 - [x] Repo created with README, .gitignore, PR template, CI workflow
+- [x] @lawer Repo scaffolding: create `backend/`, `frontend/`, `data/sample_meetings/` skeletons
+- [x] @lawer `backend/requirements.txt` with FastAPI, Pydantic, qdrant-client, anthropic, openai, unstructured, python-docx
+- [x] @lawer `backend/app/main.py` FastAPI app with `/health` and SSE endpoints
+- [x] @melvin Frontend shell: Vite + React + Tailwind, meeting UI wired up
+- [x] @lawer `docker-compose.yml` for Qdrant on port 6333
+- [x] @lawer `backend/.env.example` with API keys and Qdrant settings
+- [x] @lawer Confirm CI passes on backend + frontend
 
 ## Week 19 — Core agents
 
-### Week 19 Backlog
-
-- [ ] @lawer  `backend/app/transcription.py` — Whisper or Azure Speech wrapper, **streaming**: `async def stream_transcribe(chunks) -> AsyncIterator[TranscriptSegment]` with timestamps and `source` label (`consultant` / `client`)
-- [ ] @lawer  `backend/app/vectorstore.py` — Qdrant client + collection bootstrap + upsert/search helpers
-- [ ] @lawer  `backend/app/agents/listener.py` — **streaming** consumer of `TranscriptSegment`s, emits rolling `ListenerContext`; document ingestion via unstructured.io stays one-shot
-- [ ] @melvin  `backend/app/agents/clarifier.py` — prioritized clarification questions (hero feature)
-- [ ] @melvin  `backend/app/orchestrator.py` — wire Listener -> Clarifier, stream events; **debounced re-clarify loop** (every ~25s of new transcript or ~400 new tokens) with embedding-based dedup of already-emitted questions
-- [ ] @melvin  Frontend: meeting view with live clarification panel over SSE, **plus live audio capture** (mic via `getUserMedia` + system audio via `getDisplayMedia({ audio: true, video: true })`, two labelled streams sent over WebSocket as 16 kHz mono PCM chunks)
-- [ ] @lawer  One sample meeting recording dropped in `data/sample_meetings/` for manual testing
-- [ ] @lawer  `backend/app/main.py` — add `/ws/audio/{meeting_id}` WebSocket endpoint for inbound PCM chunks (decided: A2 audio capture, see [TECH_STACK.md](TECH_STACK.md#4-audio-capture-path-browser-getusermedia--getdisplaymedia))
-- [ ] @melvin  `docs/TECH_STACK.md` — resolve the Transcription decision with @lawer; the streaming trigger has fired (see [section 1](TECH_STACK.md#1-transcription--whisper-vs-azure-speech)). Choose between chunked `faster-whisper` (local, privacy-clean) and Azure Speech (true streaming, cloud) before either of you touches `transcription.py`
-
 ### Week 19 Done
+
+- [x] @lawer `backend/app/transcription.py` — faster-whisper streaming
+- [x] @lawer `backend/app/vectorstore.py` — Qdrant + in-memory fallback
+- [x] @lawer `backend/app/agents/listener.py` — streaming + document ingestion + vector upsert
+- [x] @melvin `backend/app/agents/clarifier.py` — prioritized questions + thin-transcript guard
+- [x] @melvin `backend/app/orchestrator.py` — debounced re-clarify loop + dedup
+- [x] @melvin Frontend: meeting view + live audio capture + SSE panel
+- [x] @lawer Sample meeting transcript in `data/sample_meetings/`
+- [x] @lawer `/ws/audio/{meeting_id}` framed PCM WebSocket
+- [x] @melvin Transcription: chunked faster-whisper (see TECH_STACK.md)
 
 ## Week 20 — Output agents
 
-### Week 20 Backlog
-
-- [ ] @lawer  `backend/app/agents/synthesizer.py` — project understanding from transcripts + docs
-- [ ] @lawer  `backend/app/agents/communicator.py` — client follow-up emails + internal briefs, `.eml` drafts
-- [ ] @melvin  `backend/app/agents/planner.py` — tasks + milestones
-- [ ] @melvin  `backend/app/agents/matcher.py` — assign tasks to team members
-- [ ] @lawer  `backend/app/agents/status.py` — weekly update generator, `.docx` output via python-docx
-- [ ] @melvin  Frontend: drafts review screen (approve/edit emails + briefs)
-- [ ] @melvin  Frontend: plan + tasks screen (milestones, assignees)
-
 ### Week 20 Done
+
+- [x] @lawer `backend/app/agents/synthesizer.py`
+- [x] @lawer `backend/app/agents/communicator.py` — emails, briefs, `.eml`
+- [x] @melvin `backend/app/agents/planner.py`
+- [x] @melvin `backend/app/agents/matcher.py` — LLM role assignments
+- [x] @lawer `backend/app/agents/status.py` — weekly update + `.docx`
+- [x] @melvin Frontend: drafts review screen (`/drafts`)
+- [x] @melvin Frontend: plan + tasks screen (`/plan`)
 
 ## Week 21 — Polish and demo
 
-### Week 21 Backlog
-
-- [ ] @melvin  End-to-end run on a real sample meeting from `data/sample_meetings/`
-- [ ] @lawer  Bug bash session — list issues here as sub-tasks
-- [ ] @lawer  Final README pass: setup steps verified on a clean machine
-- [ ] @lawer  Deploy / handover notes (where to run it, env vars, cost expectations)
-- [ ] @melvin  Demo script in `docs/DEMO_SCRIPT.md`
-- [ ] @melvin  Internal demo to the 5 Sogeti consultants who validated the problem
-
 ### Week 21 Done
+
+- [x] @melvin End-to-end run on sample meeting (`kickoff_transcript.txt`)
+- [x] @lawer Bug bash / integration fixes (WS framing, SSE contract)
+- [x] @lawer Final README pass + handover notes
+- [x] @melvin Demo script in `docs/DEMO_SCRIPT.md`
+- [ ] @melvin Internal demo to the 5 Sogeti consultants who validated the problem
 
 ## Branching cheatsheet
 
 - One branch per task. Name it `<handle>/<short-slug>`, e.g. `melvin/clarifier-agent`, `lawer/frontend-shell`.
 - `git pull origin main` before you start. Don't push to `main`.
-- Open a PR even for small stuff so the other person sees it. The repo already has [.github/pull_request_template.md](../.github/pull_request_template.md) and [.github/workflows/ci.yml](../.github/workflows/ci.yml) so CI runs automatically.
+- Open a PR even for small stuff so the other person sees it.
 - Keep PRs small and frequent. One agent per PR is a good rule of thumb.
-- Avoid both editing the same file in the same day. Usual hot spots: `backend/app/main.py`, `backend/app/orchestrator.py`, `backend/requirements.txt`, `frontend/src/App.tsx`, this file.

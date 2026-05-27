@@ -7,6 +7,7 @@ from datetime import date
 from docx import Document
 from docx.shared import Pt
 
+from app import llm
 from app.llm import call_sonnet
 
 _SYSTEM = """\
@@ -51,19 +52,27 @@ def _build_docx(status: dict, week_label: str) -> bytes:
 
 
 async def run(orchestration_snapshot: dict) -> dict:
-    user_content = f"Project snapshot:\n{json.dumps(orchestration_snapshot, indent=2)}"
-    raw = await call_sonnet(_SYSTEM, user_content, max_tokens=1024)
-
-    try:
-        status = json.loads(raw)
-    except json.JSONDecodeError:
+    if not llm.LLM_AVAILABLE:
         status = {
-            "headline": raw,
-            "accomplishments": [],
-            "next_steps": [],
-            "risks": [],
+            "headline": "Kickoff complete; planning in progress.",
+            "accomplishments": ["Held client kickoff meeting"],
+            "next_steps": ["Finalize plan and assignments"],
+            "risks": ["Scope details still being confirmed"],
             "blockers": [],
         }
+    else:
+        user_content = f"Project snapshot:\n{json.dumps(orchestration_snapshot, indent=2)}"
+        raw = await call_sonnet(_SYSTEM, user_content, max_tokens=1024)
+        try:
+            status = json.loads(raw)
+        except json.JSONDecodeError:
+            status = {
+                "headline": raw,
+                "accomplishments": [],
+                "next_steps": [],
+                "risks": [],
+                "blockers": [],
+            }
 
     week_label = date.today().strftime("Week of %B %d, %Y")
     docx_bytes = _build_docx(status, week_label)

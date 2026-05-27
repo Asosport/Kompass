@@ -11,6 +11,10 @@ class AgentEvent(BaseModel):
     source: str = Field(description="Agent or subsystem that produced the event.")
     message: str = Field(description="Human-readable status message.")
     timestamp: datetime = Field(default_factory=datetime.utcnow)
+    data: dict | None = Field(
+        default=None,
+        description="Structured payload for the event type (clarification, plan, etc.).",
+    )
 
 
 class TranscriptDelta(BaseModel):
@@ -132,3 +136,17 @@ class ListenerContext(BaseModel):
     document_context: str | None = None
     # Rough token estimate used by the orchestrator for the debounce trigger.
     token_estimate: int = 0
+
+
+class TaskAssignment(BaseModel):
+    task_id: str = Field(min_length=2, max_length=64)
+    title: str = Field(min_length=4)
+    assignee: str = Field(
+        min_length=2,
+        description="Named role or teammate (e.g. lead, analyst, pm).",
+    )
+    rationale: str = Field(min_length=10)
+
+
+class AssignmentBatch(BaseModel):
+    assignments: list[TaskAssignment] = Field(min_length=1, max_length=20)

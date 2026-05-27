@@ -84,7 +84,7 @@ def test_planner_uses_llm_when_available(monkeypatch: pytest.MonkeyPatch) -> Non
 
     calls: list[dict] = []
 
-    async def fake_reason(*, system: str, user: str, schema: type) -> PlanBundle:
+    async def fake_reason(*, system: str, user: str, schema: type, max_tokens: int = 2048) -> PlanBundle:
         calls.append({"system": system, "user": user, "schema": schema})
         return fixture
 
@@ -164,7 +164,7 @@ def test_planner_falls_back_on_invalid_plan(monkeypatch: pytest.MonkeyPatch) -> 
         ],
     )
 
-    async def fake_reason(*, system: str, user: str, schema: type) -> PlanBundle:
+    async def fake_reason(*, system: str, user: str, schema: type, max_tokens: int = 2048) -> PlanBundle:
         return broken
 
     monkeypatch.setattr(llm, "reason", fake_reason)

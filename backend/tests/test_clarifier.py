@@ -16,14 +16,20 @@ def _reset_fallback_warning(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(clarifier, "_FALLBACK_WARNING_EMITTED", False)
 
 
+def _rich_context(preview: str) -> dict:
+    return {
+        "transcript_preview": preview,
+        "full_text": f"{preview} " + "Additional meeting context. " * 8,
+        "word_count": 40,
+    }
+
+
 def test_clarifier_fallback_when_no_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(llm, "LLM_AVAILABLE", False)
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        items = asyncio.run(
-            clarifier.run({"transcript_preview": "Client wants a dashboard."})
-        )
+        items = asyncio.run(clarifier.run(_rich_context("Client wants a dashboard.")))
 
     assert len(items) == 3
     assert all(isinstance(item, ClarificationItem) for item in items)
@@ -60,9 +66,7 @@ def test_clarifier_uses_llm_when_available(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(llm, "reason", fake_reason)
 
     items = asyncio.run(
-        clarifier.run(
-            {"transcript_preview": "Client mentioned a dashboard and a Friday review."}
-        )
+        clarifier.run(_rich_context("Client mentioned a dashboard and a Friday review."))
     )
 
     assert items == fixture.items
@@ -79,10 +83,16 @@ def test_clarifier_falls_back_when_llm_raises(monkeypatch: pytest.MonkeyPatch) -
 
     monkeypatch.setattr(llm, "reason", boom)
 
-    items = asyncio.run(clarifier.run({"transcript_preview": "anything"}))
+    items = asyncio.run(clarifier.run(_rich_context("anything")))
 
     assert len(items) == 3
     assert all(isinstance(item, ClarificationItem) for item in items)
+
+
+def test_clarifier_thin_transcript_guard() -> None:
+    items = asyncio.run(clarifier.run({"transcript_preview": "Hi", "word_count": 2}))
+    assert len(items) == 1
+    assert items[0].priority == "low"
 
 
 def test_clarification_item_rejects_invalid_priority() -> None:
