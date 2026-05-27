@@ -1,0 +1,49 @@
+[consultant] Thanks for joining today's kickoff. We want to align on what success looks like for the analytics dashboard program.
+
+[client] Our leadership team needs a single view of pipeline, revenue, and delivery health by region. Right now we export five spreadsheets every Monday.
+
+[consultant] Understood. When you say single view, is that for the executive committee or for regional managers as well?
+
+[client] Primarily ELT, but regional VPs will use it weekly. They need drill-down to account level without waiting for finance.
+
+[consultant] What is the hard deadline you are working toward?
+
+[client] We have a board readout on June 15. A credible v1 dashboard by June 1 would de-risk that conversation.
+
+[consultant] For v1, which metrics are non-negotiable versus nice-to-have?
+
+[client] Non-negotiable: booked revenue, forecast accuracy, open opportunities by stage, and red-account count. Nice-to-have: consultant utilization and NPS trend.
+
+[consultant] Who signs off that v1 is acceptable?
+
+[client] Myself and the CFO. IT security will need to review anything touching customer data.
+
+[consultant] Are we integrating with your existing CRM and ERP, or is manual upload acceptable for phase one?
+
+[client] Salesforce is the source of truth for pipeline. ERP is SAP. Manual upload is not acceptable beyond a two-week pilot.
+
+[consultant] Any data residency constraints we should design for?
+
+[client] Data must stay in EU. No US-only SaaS for production.
+
+[consultant] How do you want to handle access control?
+
+[client] Role-based: ELT sees all regions, VPs see their region only, analysts see read-only exports.
+
+[consultant] What does the internal team look like on your side?
+
+[client] I am the sponsor. Priya owns product. Jonas is IT security. We can add a finance controller once scope is clearer.
+
+[consultant] Budget-wise, are we still in the envelope we discussed last week?
+
+[client] Roughly 180k euros for eight weeks, including change management. If scope grows, we need written change control.
+
+[consultant] Any concerns about adoption or training?
+
+[client] Last rollout failed because charts were pretty but not actionable. We need playbooks for weekly rituals, not just a tool.
+
+[consultant] Good flag. We'll pair delivery with a weekly cadence workshop. Anything else we must close before we leave today?
+
+[client] Confirm how you will measure forecast accuracy, and whether mobile is in scope for v1.
+
+[consultant] We'll follow up with options on forecast definition and a phased mobile roadmap. Thank you — we'll send a recap email tonight.

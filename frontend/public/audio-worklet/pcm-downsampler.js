@@ -21,12 +21,22 @@ class PCMDownsampler extends AudioWorkletProcessor {
     this.sampleCount = 0;
   }
 
-  process(inputs) {
+  process(inputs, outputs) {
     const input = inputs[0];
     if (!input || input.length === 0 || !input[0]) {
       return true;
     }
     const channel = input[0];
+
+    // Pass-through to output keeps the graph alive in Chrome/Edge (required
+    // when the node is wired to a silent gain → destination).
+    const out = outputs[0] && outputs[0][0];
+    if (out) {
+      const n = Math.min(channel.length, out.length);
+      for (let i = 0; i < n; i++) {
+        out[i] = channel[i];
+      }
+    }
 
     for (let i = 0; i < channel.length; i++) {
       this.sampleAccum += channel[i];

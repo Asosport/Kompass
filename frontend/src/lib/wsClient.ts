@@ -10,20 +10,16 @@
  *   1       uint32   seqNumber         big-endian, monotonic per source
  *   5       uint32   sampleCountN      big-endian, number of int16 samples
  *   9       int16[N] pcm               16 kHz mono, little-endian (host order)
- *
- * The PCM payload is written via `Int16Array`, which uses platform byte
- * order. Every supported target (Chrome / Edge on x86 / ARM) is little-
- * endian, so this matches the spec without byte-by-byte serialisation.
- *
- * The client is intentionally tiny: connect, send, close. No queue, no
- * retries. If the socket is not open when `send()` is called the frame is
- * dropped and a single warning is emitted (callers can also read
- * `status` to surface a banner).
  */
 
 export type SourceLabel = 0 | 1;
 
 export type WsStatus = "idle" | "connecting" | "open" | "closed" | "error";
+
+export type AudioWsStats = {
+  framesSent: number;
+  framesDropped: number;
+};
 
 const HEADER_SIZE = 9;
 
@@ -32,7 +28,11 @@ export class AudioWsClient {
   private seqByLabel: Record<SourceLabel, number> = { 0: 0, 1: 0 };
   private droppedWarned = false;
   private statusListener: ((status: WsStatus) => void) | null = null;
+  private statsListener: ((stats: AudioWsStats) => void) | null = null;
   private _status: WsStatus = "idle";
+  private openPromise: Promise<void> | null = null;
+  private framesSent = 0;
+  private framesDropped = 0;
 
   constructor(private url: string) {}
 
@@ -40,8 +40,16 @@ export class AudioWsClient {
     return this._status;
   }
 
+  get stats(): AudioWsStats {
+    return { framesSent: this.framesSent, framesDropped: this.framesDropped };
+  }
+
   onStatus(listener: (status: WsStatus) => void): void {
     this.statusListener = listener;
+  }
+
+  onStats(listener: (stats: AudioWsStats) => void): void {
+    this.statsListener = listener;
   }
 
   connect(): void {
@@ -49,20 +57,48 @@ export class AudioWsClient {
       return;
     }
     this.setStatus("connecting");
-    try {
-      this.ws = new WebSocket(this.url);
-    } catch (err) {
-      this.setStatus("error");
-      throw err;
+    this.openPromise = new Promise<void>((resolve, reject) => {
+      try {
+        this.ws = new WebSocket(this.url);
+      } catch (err) {
+        this.setStatus("error");
+        reject(err);
+        return;
+      }
+      this.ws.binaryType = "arraybuffer";
+      this.ws.onopen = () => {
+        this.droppedWarned = false;
+        this.setStatus("open");
+        resolve();
+      };
+      this.ws.onclose = () => this.setStatus("closed");
+      this.ws.onerror = () => {
+        this.setStatus("error");
+        reject(new Error("Audio WebSocket connection failed"));
+      };
+    });
+  }
+
+  async waitForOpen(timeoutMs = 15000): Promise<void> {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      return;
     }
-    this.ws.binaryType = "arraybuffer";
-    this.ws.onopen = () => this.setStatus("open");
-    this.ws.onclose = () => this.setStatus("closed");
-    this.ws.onerror = () => this.setStatus("error");
+    if (!this.openPromise) {
+      this.connect();
+    }
+    const timeout = new Promise<never>((_, reject) => {
+      window.setTimeout(
+        () => reject(new Error("Audio WebSocket timed out — is the backend running?")),
+        timeoutMs
+      );
+    });
+    await Promise.race([this.openPromise!, timeout]);
   }
 
   send(pcm: Int16Array, sourceLabel: SourceLabel): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      this.framesDropped += 1;
+      this.emitStats();
       if (!this.droppedWarned) {
         this.droppedWarned = true;
         console.warn(
@@ -80,6 +116,8 @@ export class AudioWsClient {
     view.setUint32(5, pcm.length, false);
     new Int16Array(buf, HEADER_SIZE).set(pcm);
     this.ws.send(buf);
+    this.framesSent += 1;
+    this.emitStats();
   }
 
   close(): void {
@@ -93,7 +131,12 @@ export class AudioWsClient {
     }
     this.seqByLabel = { 0: 0, 1: 0 };
     this.droppedWarned = false;
+    this.openPromise = null;
     this.setStatus("closed");
+  }
+
+  private emitStats(): void {
+    this.statsListener?.(this.stats);
   }
 
   private setStatus(next: WsStatus): void {

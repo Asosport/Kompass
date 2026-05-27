@@ -1,91 +1,68 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  AudioWsClient,
-  meetingAudioUrl,
-  type SourceLabel,
-  type WsStatus,
-} from "../lib/wsClient";
+import { describeAudioTrack, startPcmCapture, type PcmCaptureHandle } from "../lib/pcmCapture";
+import { postPcmFrame } from "../lib/postPcm";
 
 type SourceKey = "consultant" | "client";
 
-const SOURCE_LABEL: Record<SourceKey, SourceLabel> = {
-  consultant: 0,
-  client: 1,
-};
-
-const WORKLET_URL = "/audio-worklet/pcm-downsampler.js";
-const WORKLET_NAME = "pcm-downsampler";
-
-const DEFAULT_WS_BASE = "ws://localhost:8000/ws/audio";
+const SOUND_THRESHOLD = 0.012;
 
 export type CaptureStatus = "idle" | "starting" | "active" | "stopping" | "error";
 
 export type SourceState = {
   active: boolean;
   level: number;
+  isSoundDetected: boolean;
   error: string | null;
 };
 
 export type AudioCaptureState = {
   status: CaptureStatus;
-  wsStatus: WsStatus;
+  uploadStatus: "idle" | "sending" | "error";
   consultant: SourceState;
   client: SourceState;
+  framesSent: number;
+  framesFailed: number;
+  micInfo: string | null;
+  contextState: string | null;
+  captureMode: string;
   error: string | null;
 };
 
 type SourceHandle = {
   stream: MediaStream;
-  node: AudioWorkletNode;
-  source: MediaStreamAudioSourceNode;
+  capture: PcmCaptureHandle;
 };
 
-const INITIAL_SOURCE: SourceState = { active: false, level: 0, error: null };
+const INITIAL_SOURCE: SourceState = {
+  active: false,
+  level: 0,
+  isSoundDetected: false,
+  error: null,
+};
 
-export function useAudioCapture(meetingId: string) {
+export function useAudioCapture(meetingId: string, preferredDeviceId?: string) {
   const [state, setState] = useState<AudioCaptureState>({
     status: "idle",
-    wsStatus: "idle",
+    uploadStatus: "idle",
     consultant: { ...INITIAL_SOURCE },
     client: { ...INITIAL_SOURCE },
+    framesSent: 0,
+    framesFailed: 0,
+    micInfo: null,
+    contextState: null,
+    captureMode: "HTTP PCM (~100 ms frames)",
     error: null,
   });
 
   const contextRef = useRef<AudioContext | null>(null);
-  const workletReadyRef = useRef<Promise<void> | null>(null);
   const sourcesRef = useRef<Partial<Record<SourceKey, SourceHandle>>>({});
-  const wsRef = useRef<AudioWsClient | null>(null);
+  const framesSentRef = useRef(0);
+  const framesFailedRef = useRef(0);
   const levelTickRef = useRef<number | null>(null);
   const pendingLevelsRef = useRef<Record<SourceKey, number>>({
     consultant: 0,
     client: 0,
   });
-
-  const ensureContext = useCallback(async (): Promise<AudioContext> => {
-    if (contextRef.current && contextRef.current.state !== "closed") {
-      if (contextRef.current.state === "suspended") {
-        await contextRef.current.resume();
-      }
-      return contextRef.current;
-    }
-    const ctx = new AudioContext();
-    contextRef.current = ctx;
-    workletReadyRef.current = ctx.audioWorklet.addModule(WORKLET_URL);
-    await workletReadyRef.current;
-    return ctx;
-  }, []);
-
-  const ensureWs = useCallback((): AudioWsClient => {
-    if (wsRef.current) return wsRef.current;
-    const base = import.meta.env.VITE_WS_URL ?? DEFAULT_WS_BASE;
-    const client = new AudioWsClient(meetingAudioUrl(base, meetingId));
-    client.onStatus((wsStatus) => {
-      setState((prev) => ({ ...prev, wsStatus }));
-    });
-    client.connect();
-    wsRef.current = client;
-    return client;
-  }, [meetingId]);
 
   const scheduleLevelFlush = useCallback(() => {
     if (levelTickRef.current !== null) return;
@@ -94,10 +71,20 @@ export function useAudioCapture(meetingId: string) {
       pendingLevelsRef.current = { consultant: 0, client: 0 };
       setState((prev) => ({
         ...prev,
-        consultant: { ...prev.consultant, level: next.consultant },
-        client: { ...prev.client, level: next.client },
+        consultant: {
+          ...prev.consultant,
+          level: next.consultant,
+          isSoundDetected: next.consultant >= SOUND_THRESHOLD,
+        },
+        client: {
+          ...prev.client,
+          level: next.client,
+          isSoundDetected: next.client >= SOUND_THRESHOLD,
+        },
+        framesSent: framesSentRef.current,
+        framesFailed: framesFailedRef.current,
       }));
-    }, 100);
+    }, 80);
   }, []);
 
   const clearLevelFlush = useCallback(() => {
@@ -107,86 +94,128 @@ export function useAudioCapture(meetingId: string) {
     }
   }, []);
 
+  const ensureContext = useCallback(async (): Promise<AudioContext> => {
+    if (contextRef.current && contextRef.current.state !== "closed") {
+      if (contextRef.current.state === "suspended") {
+        await contextRef.current.resume();
+      }
+      return contextRef.current;
+    }
+    const ctx = new AudioContext({ latencyHint: "interactive" });
+    contextRef.current = ctx;
+    await ctx.resume();
+    return ctx;
+  }, []);
+
   const attachSource = useCallback(
     async (key: SourceKey, stream: MediaStream) => {
       const ctx = await ensureContext();
-      const ws = ensureWs();
-      const source = ctx.createMediaStreamSource(stream);
-      const node = new AudioWorkletNode(ctx, WORKLET_NAME, {
-        numberOfInputs: 1,
-        numberOfOutputs: 0,
-        channelCount: 1,
-        channelCountMode: "explicit",
-        channelInterpretation: "speakers",
-      });
-      node.port.onmessage = (event: MessageEvent) => {
-        const data = event.data as { pcm: ArrayBuffer; level: number };
-        if (!data?.pcm) return;
-        const pcm = new Int16Array(data.pcm);
-        ws.send(pcm, SOURCE_LABEL[key]);
-        if (data.level > pendingLevelsRef.current[key]) {
-          pendingLevelsRef.current[key] = data.level;
+      if (ctx.state === "suspended") {
+        await ctx.resume();
+      }
+
+      const track = stream.getAudioTracks()[0];
+      let trackWarning: string | null = null;
+      if (track?.muted) {
+        trackWarning =
+          "Mic track is muted by the browser or OS — unmute in Windows Sound settings.";
+      }
+
+      setState((prev) => ({ ...prev, uploadStatus: "sending" }));
+
+      const capture = startPcmCapture(ctx, stream, (pcm, level) => {
+        if (level > pendingLevelsRef.current[key]) {
+          pendingLevelsRef.current[key] = level;
         }
-      };
-      source.connect(node);
-      sourcesRef.current[key] = { stream, node, source };
+        void postPcmFrame(meetingId, pcm, key)
+          .then(() => {
+            framesSentRef.current += 1;
+          })
+          .catch(() => {
+            framesFailedRef.current += 1;
+          });
+      });
+
+      sourcesRef.current[key] = { stream, capture };
       scheduleLevelFlush();
       setState((prev) => ({
         ...prev,
-        [key]: { active: true, level: 0, error: null },
+        [key]: { active: true, level: 0, isSoundDetected: false, error: trackWarning },
         status: "active",
+        uploadStatus: "sending",
+        micInfo: describeAudioTrack(stream),
+        contextState: ctx.state,
+        captureMode: `HTTP PCM @ ${ctx.sampleRate} Hz → 16 kHz`,
+        error: trackWarning ?? prev.error,
       }));
     },
-    [ensureContext, ensureWs, scheduleLevelFlush]
+    [ensureContext, meetingId, scheduleLevelFlush]
   );
 
   const detachSource = useCallback((key: SourceKey) => {
     const handle = sourcesRef.current[key];
     if (!handle) return;
-    try {
-      handle.node.port.onmessage = null;
-      handle.source.disconnect();
-      handle.node.disconnect();
-    } catch {
-      // ignore — best-effort teardown
-    }
+    handle.capture.stop();
     handle.stream.getTracks().forEach((track) => track.stop());
     delete sourcesRef.current[key];
     setState((prev) => ({
       ...prev,
-      [key]: { active: false, level: 0, error: null },
+      [key]: { active: false, level: 0, isSoundDetected: false, error: null },
     }));
   }, []);
 
+  const prepareConnection = useCallback(async () => {
+    await ensureContext();
+  }, [ensureContext]);
+
   const startConsultant = useCallback(async () => {
-    setState((prev) => ({ ...prev, status: "starting", error: null }));
+    setState((prev) => ({
+      ...prev,
+      status: "starting",
+      error: null,
+      framesSent: 0,
+      framesFailed: 0,
+    }));
+    framesSentRef.current = 0;
+    framesFailedRef.current = 0;
+
     try {
+      const ctx = await ensureContext();
+      await ctx.resume();
+
+      const audioConstraints: MediaTrackConstraints = {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      };
+      if (preferredDeviceId) {
+        audioConstraints.deviceId = { ideal: preferredDeviceId };
+      }
+
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          channelCount: 1,
-        },
+        audio: audioConstraints,
         video: false,
       });
+
       await attachSource("consultant", stream);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Microphone denied.";
       setState((prev) => ({
         ...prev,
         status: prev.client.active ? "active" : "idle",
-        consultant: { active: false, level: 0, error: message },
+        consultant: { active: false, level: 0, isSoundDetected: false, error: message },
         error: message,
       }));
+      throw err;
     }
-  }, [attachSource]);
+  }, [attachSource, ensureContext, preferredDeviceId]);
 
   const startClient = useCallback(async () => {
     setState((prev) => ({ ...prev, status: "starting", error: null }));
     try {
+      await ensureContext();
       const stream = await navigator.mediaDevices.getDisplayMedia({
         audio: true,
-        // Chrome requires video: true even when only audio is wanted.
         video: true,
       });
       const audioTracks = stream.getAudioTracks();
@@ -197,43 +226,45 @@ export function useAudioCapture(meetingId: string) {
         );
       }
       stream.getVideoTracks().forEach((track) => track.stop());
-      const audioOnly = new MediaStream(audioTracks);
-      await attachSource("client", audioOnly);
+      await attachSource("client", new MediaStream(audioTracks));
     } catch (err) {
       const message =
         err instanceof Error ? err.message : "Window share cancelled.";
       setState((prev) => ({
         ...prev,
         status: prev.consultant.active ? "active" : "idle",
-        client: { active: false, level: 0, error: message },
+        client: { active: false, level: 0, isSoundDetected: false, error: message },
         error: message,
       }));
+      throw err;
     }
-  }, [attachSource]);
+  }, [attachSource, ensureContext]);
 
   const stop = useCallback(async () => {
     setState((prev) => ({ ...prev, status: "stopping" }));
     detachSource("consultant");
     detachSource("client");
     clearLevelFlush();
-    if (wsRef.current) {
-      wsRef.current.close();
-      wsRef.current = null;
-    }
     if (contextRef.current && contextRef.current.state !== "closed") {
       try {
         await contextRef.current.close();
       } catch {
-        // ignore — close races with worklet teardown sometimes
+        // ignore
       }
     }
     contextRef.current = null;
-    workletReadyRef.current = null;
+    framesSentRef.current = 0;
+    framesFailedRef.current = 0;
     setState({
       status: "idle",
-      wsStatus: "idle",
+      uploadStatus: "idle",
       consultant: { ...INITIAL_SOURCE },
       client: { ...INITIAL_SOURCE },
+      framesSent: 0,
+      framesFailed: 0,
+      micInfo: null,
+      contextState: null,
+      captureMode: "HTTP PCM (~100 ms frames)",
       error: null,
     });
   }, [clearLevelFlush, detachSource]);
@@ -243,11 +274,9 @@ export function useAudioCapture(meetingId: string) {
       detachSource("consultant");
       detachSource("client");
       clearLevelFlush();
-      wsRef.current?.close();
-      wsRef.current = null;
       if (contextRef.current && contextRef.current.state !== "closed") {
         contextRef.current.close().catch(() => {
-          // ignore — unmount race
+          // ignore
         });
       }
       contextRef.current = null;
@@ -256,6 +285,7 @@ export function useAudioCapture(meetingId: string) {
 
   return {
     state,
+    prepareConnection,
     startConsultant,
     startClient,
     stop,

@@ -1,29 +1,84 @@
+import { forwardRef, useEffect, useImperativeHandle, useState } from "react";
 import { useAudioCapture, type SourceState } from "../hooks/useAudioCapture";
+
+export type AudioCaptureHandle = {
+  prepareConnection: () => Promise<void>;
+  startConsultant: () => Promise<void>;
+  startClient: () => Promise<void>;
+  stop: () => Promise<void>;
+};
 
 type AudioCaptureProps = {
   meetingId: string;
+  liveActive?: boolean;
 };
 
-const WS_STATUS_LABEL: Record<string, string> = {
-  idle: "not connected",
-  connecting: "connecting…",
-  open: "connected",
-  closed: "disconnected",
+const UPLOAD_STATUS_LABEL: Record<string, string> = {
+  idle: "ready",
+  sending: "sending",
   error: "error",
 };
 
-const WS_STATUS_DOT: Record<string, string> = {
+const UPLOAD_STATUS_DOT: Record<string, string> = {
   idle: "bg-slate-300",
-  connecting: "bg-amber-400 animate-pulse",
-  open: "bg-emerald-500",
-  closed: "bg-slate-400",
+  sending: "bg-emerald-500",
   error: "bg-rose-500",
 };
 
-export default function AudioCapture({ meetingId }: AudioCaptureProps) {
-  const { state, startConsultant, startClient, stop } = useAudioCapture(meetingId);
-  const { consultant, client, status, wsStatus, error } = state;
+const AudioCapture = forwardRef<AudioCaptureHandle, AudioCaptureProps>(function AudioCapture(
+  { meetingId, liveActive = false },
+  ref
+) {
+  const [inputDevices, setInputDevices] = useState<MediaDeviceInfo[]>([]);
+  const [selectedDeviceId, setSelectedDeviceId] = useState("");
+
+  useEffect(() => {
+    const load = async () => {
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const mics = devices.filter((d) => d.kind === "audioinput");
+        setInputDevices(mics);
+        setSelectedDeviceId((prev) => {
+          if (prev) return prev;
+          if (mics.length === 0) return prev;
+          const avoidVirtual = mics.find(
+            (d) => !/virtual|surround/i.test(d.label) && d.label.length > 0
+          );
+          return (avoidVirtual ?? mics[0]).deviceId;
+        });
+      } catch {
+        // ignore — picker stays empty until permission granted
+      }
+    };
+    void load();
+    navigator.mediaDevices?.addEventListener("devicechange", load);
+    return () => navigator.mediaDevices?.removeEventListener("devicechange", load);
+  }, []);
+
+  const { state, prepareConnection, startConsultant, startClient, stop } =
+    useAudioCapture(meetingId, selectedDeviceId || undefined);
+
+  useImperativeHandle(
+    ref,
+    () => ({ prepareConnection, startConsultant, startClient, stop }),
+    [prepareConnection, startConsultant, startClient, stop]
+  );
+
+  const {
+    consultant,
+    client,
+    status,
+    uploadStatus,
+    framesSent,
+    framesFailed,
+    micInfo,
+    contextState,
+    captureMode,
+    error,
+  } = state;
   const anyActive = consultant.active || client.active;
+  const anySound = consultant.isSoundDetected || client.isSoundDetected;
+  const activeLevel = Math.max(consultant.level, client.level);
 
   return (
     <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
@@ -31,18 +86,78 @@ export default function AudioCapture({ meetingId }: AudioCaptureProps) {
         <div>
           <h2 className="text-lg font-semibold text-slate-900">Live audio</h2>
           <p className="mt-1 text-sm text-slate-600">
-            Capture the meeting locally. Audio is streamed to the backend as
-            16 kHz mono PCM frames.
+            Watch the meter while you speak — green means Kompass hears you.
           </p>
         </div>
         <div className="flex items-center gap-2 text-xs text-slate-500">
           <span
-            className={`inline-block h-2 w-2 rounded-full ${WS_STATUS_DOT[wsStatus] ?? "bg-slate-300"}`}
+            className={`inline-block h-2 w-2 rounded-full ${UPLOAD_STATUS_DOT[uploadStatus] ?? "bg-slate-300"}`}
             aria-hidden
           />
-          <span>backend {WS_STATUS_LABEL[wsStatus] ?? wsStatus}</span>
+          <span>upload {UPLOAD_STATUS_LABEL[uploadStatus] ?? uploadStatus}</span>
         </div>
       </header>
+
+      {/* Main sound level meter */}
+      <div
+        className={`mt-4 rounded-lg border-2 p-4 transition-colors ${
+          anySound
+            ? "border-emerald-400 bg-emerald-50"
+            : anyActive
+              ? "border-amber-300 bg-amber-50"
+              : "border-slate-200 bg-slate-50"
+        }`}
+      >
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-sm font-semibold text-slate-900">
+            {anySound ? (
+              <span className="text-emerald-800">Sound detected — sending to server</span>
+            ) : anyActive ? (
+              <span className="text-amber-800">Mic on — speak louder (no signal yet)</span>
+            ) : (
+              <span className="text-slate-600">Mic off</span>
+            )}
+          </p>
+          {anySound ? (
+            <span className="relative flex h-3 w-3">
+              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+              <span className="relative inline-flex h-3 w-3 rounded-full bg-emerald-500" />
+            </span>
+          ) : null}
+        </div>
+        <div className="mt-3 h-4 w-full overflow-hidden rounded-full bg-slate-200">
+          <div
+            className={`h-full rounded-full transition-[width] duration-75 ${
+              anySound ? "bg-emerald-500" : anyActive ? "bg-amber-400" : "bg-slate-300"
+            }`}
+            style={{ width: `${Math.min(100, Math.round(activeLevel * 120))}%` }}
+          />
+        </div>
+        {liveActive || anyActive ? (
+          <p className="mt-2 text-xs text-slate-600">
+            Sent <strong>{framesSent}</strong> audio frames ({captureMode})
+            {framesFailed > 0 ? (
+              <span className="text-rose-700">
+                {" "}
+                · <strong>{framesFailed}</strong> failed — restart backend and refresh
+              </span>
+            ) : null}
+          </p>
+        ) : null}
+        {micInfo ? (
+          <p className="mt-2 text-xs text-slate-500">
+            Device: {micInfo}
+            {contextState ? ` · engine ${contextState}` : null}
+          </p>
+        ) : null}
+        {anyActive && framesSent === 0 ? (
+          <p className="mt-2 text-xs text-amber-800">
+            If the meter stays empty: try a different mic in the browser popup (avoid
+            &quot;Virtual Surround&quot; devices), check Windows Sound → Input is not muted,
+            then stop and restart the live meeting.
+          </p>
+        ) : null}
+      </div>
 
       {anyActive ? (
         <div
@@ -54,18 +169,42 @@ export default function AudioCapture({ meetingId }: AudioCaptureProps) {
         </div>
       ) : null}
 
+      {inputDevices.length > 0 ? (
+        <div className="mt-4">
+          <label className="block text-xs font-medium text-slate-700" htmlFor="mic-select">
+            Microphone device
+          </label>
+          <select
+            id="mic-select"
+            className="mt-1 w-full rounded-md border border-slate-300 px-2 py-1.5 text-sm"
+            value={selectedDeviceId}
+            onChange={(e) => setSelectedDeviceId(e.target.value)}
+            disabled={anyActive}
+          >
+            {inputDevices.map((d) => (
+              <option key={d.deviceId} value={d.deviceId}>
+                {d.label || `Microphone ${d.deviceId.slice(0, 8)}`}
+              </option>
+            ))}
+          </select>
+          <p className="mt-1 text-xs text-slate-500">
+            Pick the real headset mic, not &quot;Virtual Surround&quot;, if levels stay at zero.
+          </p>
+        </div>
+      ) : null}
+
       <div className="mt-4 grid gap-3 sm:grid-cols-2">
         <SourceRow
           title="Consultant mic"
           source={consultant}
-          onStart={startConsultant}
+          onStart={() => void startConsultant()}
           startLabel="Start mic"
           disabled={status === "starting" || status === "stopping"}
         />
         <SourceRow
           title="Client (Teams window)"
           source={client}
-          onStart={startClient}
+          onStart={() => void startClient()}
           startLabel="Share window"
           disabled={status === "starting" || status === "stopping"}
         />
@@ -81,16 +220,16 @@ export default function AudioCapture({ meetingId }: AudioCaptureProps) {
           disabled={!anyActive || status === "stopping"}
           className="rounded-md bg-rose-600 px-3 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {status === "stopping" ? "Stopping…" : "Stop"}
+          {status === "stopping" ? "Stopping…" : "Stop audio"}
         </button>
       </div>
 
-      {error ? (
-        <p className="mt-3 text-xs text-rose-700">{error}</p>
-      ) : null}
+      {error ? <p className="mt-3 text-xs text-rose-700">{error}</p> : null}
     </section>
   );
-}
+});
+
+export default AudioCapture;
 
 type SourceRowProps = {
   title: string;
@@ -104,26 +243,38 @@ function SourceRow({ title, source, onStart, startLabel, disabled }: SourceRowPr
   const widthPct = Math.min(100, Math.round(source.level * 140));
 
   return (
-    <div className="rounded-md border border-slate-200 p-3">
+    <div
+      className={`rounded-md border p-3 ${
+        source.isSoundDetected ? "border-emerald-400 bg-emerald-50/50" : "border-slate-200"
+      }`}
+    >
       <div className="flex items-center justify-between gap-2">
         <p className="text-sm font-medium text-slate-800">{title}</p>
         <span
-          className={`text-xs font-medium ${source.active ? "text-emerald-700" : "text-slate-500"}`}
+          className={`text-xs font-medium ${
+            source.isSoundDetected
+              ? "text-emerald-700"
+              : source.active
+                ? "text-amber-700"
+                : "text-slate-500"
+          }`}
         >
-          {source.active ? "live" : "off"}
+          {source.isSoundDetected ? "hearing sound" : source.active ? "mic on" : "off"}
         </span>
       </div>
       <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-100">
         <div
-          className={`h-full rounded-full transition-[width] duration-100 ${
-            source.active ? "bg-emerald-500" : "bg-slate-300"
+          className={`h-full rounded-full transition-[width] duration-75 ${
+            source.isSoundDetected
+              ? "bg-emerald-500"
+              : source.active
+                ? "bg-amber-400"
+                : "bg-slate-300"
           }`}
           style={{ width: `${source.active ? widthPct : 0}%` }}
         />
       </div>
-      {source.error ? (
-        <p className="mt-2 text-xs text-rose-700">{source.error}</p>
-      ) : null}
+      {source.error ? <p className="mt-2 text-xs text-rose-700">{source.error}</p> : null}
       {!source.active ? (
         <button
           type="button"
