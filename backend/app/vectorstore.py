@@ -9,9 +9,17 @@ from app.config import get_settings
 logger = logging.getLogger(__name__)
 
 COLLECTION_NAME = "kompass"
-# Must match the embedding model used by callers.
-# dedup.py uses text-embedding-3-small (1536 dims) — keep in sync.
+# Must match app.embeddings.EMBEDDING_DIM (local hash embeddings).
 VECTOR_SIZE = 1536
+
+
+def _cosine(a: list[float], b: list[float]) -> float:
+    dot = sum(x * y for x, y in zip(a, b, strict=True))
+    na = sum(x * x for x in a) ** 0.5
+    nb = sum(x * x for x in b) ** 0.5
+    if na == 0.0 or nb == 0.0:
+        return 0.0
+    return dot / (na * nb)
 
 
 class InMemoryVectorStore:
@@ -24,11 +32,17 @@ class InMemoryVectorStore:
         self._items = [i for i in self._items if i["id"] != item_id]
         self._items.append({"id": item_id, "payload": payload, "vector": vector})
 
-    async def search(self, *, _query_vector: list[float], limit: int = 3) -> list[dict[str, Any]]:
-        return [
-            {"id": i["id"], "payload": i["payload"], "score": 1.0}
-            for i in reversed(self._items)
-        ][:limit]
+    async def search(self, *, query_vector: list[float], limit: int = 3) -> list[dict[str, Any]]:
+        scored = [
+            {
+                "id": i["id"],
+                "payload": i["payload"],
+                "score": _cosine(query_vector, i["vector"]),
+            }
+            for i in self._items
+        ]
+        scored.sort(key=lambda h: h["score"], reverse=True)
+        return scored[:limit]
 
 
 class QdrantVectorStore:
@@ -72,11 +86,11 @@ class QdrantVectorStore:
             ],
         )
 
-    async def search(self, *, _query_vector: list[float], limit: int = 3) -> list[dict[str, Any]]:
+    async def search(self, *, query_vector: list[float], limit: int = 3) -> list[dict[str, Any]]:
         await self._ensure_collection()
         results = await self._client.search(
             collection_name=COLLECTION_NAME,
-            query_vector=_query_vector,
+            query_vector=query_vector,
             limit=limit,
         )
         return [

@@ -118,5 +118,27 @@ def test_empty_string_still_produces_a_terminal_event(
     )
 
     assert events, "Stream should always emit at least the start and end orchestrator events."
+    assert events[-1].event == "done"
     assert events[-1].source == "orchestrator"
-    assert "complete" in events[-1].message.lower()
+
+
+def test_string_input_emits_terminal_artifact_events(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(llm, "LLM_AVAILABLE", False)
+    monkeypatch.setattr(clarifier, "_FALLBACK_WARNING_EMITTED", True)
+
+    events = _collect(
+        orchestrator.stream_run(
+            meeting_id="kickoff-001",
+            transcript_source="Client wants a dashboard but the metrics are vague. " * 10,
+        )
+    )
+
+    event_types = {e.event for e in events}
+    assert "synthesis" in event_types
+    assert "draft_email" in event_types
+    assert "plan" in event_types
+    assert "assignments" in event_types
+    assert "status" in event_types
+    assert "done" in event_types

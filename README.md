@@ -1,8 +1,9 @@
 # Kompass
 
-> Status: Pre-implementation. The architecture and directory layout below describe the target structure — code will land in subsequent commits.
-
 **AI Engagement Copilot for Consulting Projects**
+
+> **Browser:** Chrome or Edge required for live audio capture (`getUserMedia` + `getDisplayMedia`).
+> **Demo:** See [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md).
 
 Kompass sits alongside a consultant's existing tools (Teams, Outlook, Azure DevOps) and automates the admin work across the project lifecycle — from kickoff meeting to final delivery. AI drafts, human approves.
 
@@ -41,7 +42,7 @@ FastAPI Backend
   └── Status Agent ─── weekly updates
         │
    ┌────┴────┐
-   │ Qdrant  │  LLM APIs (Claude Sonnet 4.5 + GPT-4o-mini)
+   │ Qdrant  │  Claude (Sonnet + Haiku) — local embeddings, no OpenAI key
    └─────────┘
 ```
 
@@ -51,9 +52,9 @@ FastAPI Backend
 |---|---|
 | Backend | Python, FastAPI |
 | LLM (reasoning) | Claude Sonnet 4.5 |
-| LLM (cheap tasks) | GPT-4o-mini / Haiku |
-| Transcription | Whisper or Azure Speech |
-| Orchestration | LangGraph or custom + Pydantic |
+| LLM (cheap tasks) | Claude Haiku |
+| Transcription | faster-whisper (chunked local streaming) |
+| Orchestration | Custom async orchestrator + Pydantic |
 | Vector DB | Qdrant (Docker) |
 | Document parsing | unstructured.io |
 | Frontend | React, Tailwind, shadcn/ui |
@@ -76,7 +77,8 @@ python -m venv venv
 .\venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
-docker run -d -p 6333:6333 qdrant/qdrant
+# From repo root:
+docker compose up -d
 uvicorn app.main:app --reload --port 8000
 ```
 
@@ -102,10 +104,26 @@ Required variables (see [`backend/.env.example`](backend/.env.example)):
 
 ```env
 ANTHROPIC_API_KEY=sk-ant-...
-OPENAI_API_KEY=sk-...
 QDRANT_HOST=localhost
 QDRANT_PORT=6333
 ```
+
+Optional frontend (see [`frontend/.env.example`](frontend/.env.example)):
+
+```env
+VITE_API_BASE=http://localhost:8000
+VITE_WS_URL=ws://localhost:8000/ws/audio
+```
+
+## API routes
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET | `/health` | Health check |
+| GET | `/api/meetings/{id}/stream` | Unified SSE (`?transcript=` or `?live=1`) |
+| GET | `/api/meetings/{id}/clarifications/stream` | Legacy alias |
+| POST | `/api/meetings/{id}/documents` | Upload PDF/DOCX for context |
+| WS | `/ws/audio/{id}` | Framed 16 kHz PCM from browser |
 
 ## Project Structure
 
@@ -113,7 +131,10 @@ QDRANT_PORT=6333
 kompass/
 ├── backend/
 │   ├── app/
-│   │   ├── main.py              # FastAPI app + SSE endpoints
+│   │   ├── main.py              # FastAPI app (routers)
+│   │   ├── routes/              # audio_ws, meetings, documents
+│   │   ├── meeting_hub.py       # Live meeting coordinator
+│   │   ├── sse.py               # SSE encoding
 │   │   ├── agents/
 │   │   │   ├── listener.py      # Transcript extraction
 │   │   │   ├── clarifier.py     # Clarification generation

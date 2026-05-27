@@ -213,6 +213,7 @@ async def run(synthesis: dict) -> PlanBundle:
             system=SYSTEM_PROMPT,
             user=user_prompt,
             schema=PlanBundle,
+            max_tokens=4096,
         )
         return _validate_bundle(bundle)
     except Exception:

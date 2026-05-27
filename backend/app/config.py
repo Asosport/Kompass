@@ -18,13 +18,12 @@ class Settings(BaseSettings):
     )
 
     anthropic_api_key: str | None = None
-    openai_api_key: str | None = None
 
     qdrant_host: str = "localhost"
     qdrant_port: int = 6333
 
-    reasoning_model: str = "claude-sonnet-4-5"
-    cheap_model: str = "claude-haiku-4-5"
+    reasoning_model: str = "claude-sonnet-4-6"
+    cheap_model: str = "claude-haiku-4-5-20251001"
 
 
 _settings: Settings | None = None
