@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMeetingContext } from "../context/MeetingContext";
+import RunWarnings from "../components/RunWarnings";
 
 export default function DraftsPage() {
   const { draftEmail, draftBrief, isDone } = useMeetingContext();
@@ -49,6 +50,7 @@ export default function DraftsPage() {
 
   return (
     <div className="mx-auto max-w-3xl space-y-6 p-6">
+      <RunWarnings />
       <header>
         <Link to="/" className="text-sm text-slate-600 hover:text-slate-900">
           ← Back to meeting

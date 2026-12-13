@@ -1,5 +1,8 @@
-# Run everything:   docker compose up -d --build
-# Then open:        http://localhost:8000
+# On your machine:  docker compose up -d --build
+#                   then open http://localhost:8000
+# On a server:      set KOMPASS_DOMAIN in .env, point its DNS here, then
+#                   docker compose --profile https up -d --build
+#                   and open https://<your domain>
 #
 # Settings come from .env next to this file (copy .env.example). Any variable
 # from backend/.env.example can go there too. API_TOKEN is required on
@@ -10,7 +13,10 @@ services:
     build: .
     image: kompass:1.0.0
     ports:
-      - "8000:8000"
+      # Only reachable from this machine by default. On a server, Caddy (the
+      # https profile) is the public entry point. Set KOMPASS_BIND=0.0.0.0 to
+      # expose plain HTTP on your network (the mic will not work over it).
+      - "${KOMPASS_BIND:-127.0.0.1}:8000:8000"
     env_file:
       - path: .env
         required: false
@@ -32,6 +38,31 @@ services:
     # Not published: only the kompass container talks to it. For local
     # development against a bare uvicorn, use: docker compose -f docker-compose.dev.yml up -d
 
+  caddy:
+    image: caddy:2.10-alpine
+    profiles: ["https"]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      KOMPASS_DOMAIN: ${KOMPASS_DOMAIN:-}
+    command:
+      - sh
+      - -c
+      - >-
+        test -n "$$KOMPASS_DOMAIN" || { echo "Set KOMPASS_DOMAIN in .env (e.g. kompass.example.com)"; exit 1; };
+        exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - kompass
+    restart: unless-stopped
+
 volumes:
   kompass_data:
   qdrant_data:
+  caddy_data:
+  caddy_config:
