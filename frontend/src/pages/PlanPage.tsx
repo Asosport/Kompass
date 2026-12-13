@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import { useMeetingContext } from "../context/MeetingContext";
+import RunWarnings from "../components/RunWarnings";
 
 export default function PlanPage() {
   const { plan, assignments, isDone } = useMeetingContext();
@@ -30,6 +31,7 @@ export default function PlanPage() {
 
   return (
     <div className="mx-auto max-w-4xl space-y-6 p-6">
+      <RunWarnings />
       <header>
         <Link to="/" className="text-sm text-slate-600 hover:text-slate-900">
           ← Back to meeting

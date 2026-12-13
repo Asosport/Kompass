@@ -47,6 +47,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
+      - name: Validate compose files
+        run: |
+          API_TOKEN=x docker compose config -q
+          API_TOKEN=x KOMPASS_DOMAIN=example.com docker compose --profile https config -q
+          docker run --rm -e KOMPASS_DOMAIN=example.com -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            caddy:2.10-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
       - name: Build image
         uses: docker/build-push-action@v6
         with:
@@ -66,6 +72,8 @@ jobs:
           curl -sf localhost:8000/ | grep -q '<div id="root">'
           test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8000/api/meetings)" = 401
           curl -sf -H 'Authorization: Bearer ci-token' localhost:8000/api/meetings
+          # Whisper must load through the PyAV stub in the image.
+          curl -sf -H 'Authorization: Bearer ci-token' localhost:8000/api/live/health | grep '"whisper_ok":true'
       - name: Logs on failure
         if: failure()
         run: docker logs kompass

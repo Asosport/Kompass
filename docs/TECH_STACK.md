@@ -23,7 +23,7 @@ The goal is not to decide upfront — it is to make the trade-off explicit so we
 **Pros**
 - Trivially fast to ship: one API call, ~30 minutes from zero to working transcript.
 - Excellent accuracy on clean audio, broad language support out of the box.
-- Local mode (`openai/whisper` or `faster-whisper`) keeps audio off third-party servers — useful if Sogeti raises data-residency concerns.
+- Local mode (`openai/whisper` or `faster-whisper`) keeps audio off third-party servers — useful when clients raise data-residency concerns.
 - Single-vendor billing (OpenAI key already needed for GPT-4o-mini if we go that route).
 
 **Cons**
@@ -35,7 +35,7 @@ The goal is not to decide upfront — it is to make the trade-off explicit so we
 
 **Pros**
 - First-class real-time streaming with partial results, speaker diarization, and word-level timestamps.
-- Native fit with Sogeti / Capgemini's Microsoft estate — easier internal sell, possibly already covered by enterprise agreements.
+- Native fit for companies on the Microsoft stack, possibly already covered by their enterprise agreements.
 - Cleaner story for future Teams meeting integration.
 
 **Cons**
@@ -152,13 +152,13 @@ Both streams are downsampled to 16 kHz mono PCM in an `AudioWorklet` and posted 
 
 **Constraints we accept**
 
-- Browser support: Chrome / Edge on Windows and macOS. Firefox and Safari are out. Sogeti consultants are on Edge, so this is fine. **Document it as a hard requirement in the README.**
+- Browser support: Chrome / Edge on Windows and macOS. Firefox and Safari are out. Most consultants are on Edge, so this is fine. **Document it as a hard requirement in the README.**
 - The consultant clicks "share Teams window with audio" once at meeting start. We treat this as the consent moment and pair it with a UI banner ("Kompass is listening — please disclose to your client").
 - If the browser tab is backgrounded, the `AudioWorklet` throttles. Demo guidance: keep the tab visible. v1 (Tauri) fixes this.
 
 ### A3 — Tauri / Electron desktop app with native loopback
 
-True OS-level system audio capture (WASAPI loopback on Windows, CoreAudio on macOS), distributable as `.exe` / `.app`. This is what the post-internship v1 should be. Roughly a week of native code plus packaging pain — out of scope for the 4-week build. **Parked, not killed.**
+True OS-level system audio capture (WASAPI loopback on Windows, CoreAudio on macOS), distributable as `.exe` / `.app`. This is what a later native version should be. Roughly a week of native code plus packaging pain — out of scope for the 4-week build. **Parked, not killed.**
 
 ### Switching cost
 

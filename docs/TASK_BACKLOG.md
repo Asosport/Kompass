@@ -80,7 +80,7 @@ Single source of truth for what Lawer and Melvin are working on. Keep it short, 
 - [x] @lawer Bug bash / integration fixes (WS framing, SSE contract)
 - [x] @lawer Final README pass + handover notes
 - [x] @melvin Demo script in `docs/DEMO_SCRIPT.md`
-- [ ] @melvin Internal demo to the 5 Sogeti consultants who validated the problem
+- [ ] @melvin Demo to the 5 consultants who validated the problem
 
 ## Branching cheatsheet
 

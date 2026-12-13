@@ -22,7 +22,7 @@ import logging
 from collections.abc import AsyncIterator
 from time import monotonic
 
-from app import documents
+from app import documents, llm
 from app.agents import clarifier, communicator, matcher, planner, status, synthesizer
 from app.dedup import QuestionDedup
 from app.models import AgentEvent, ListenerContext, TeamMember, TranscriptDelta
@@ -181,8 +181,18 @@ async def stream_run(
     loop = _ClarifyLoop(meeting_id, ctx, emit)
 
     async def pump() -> None:
+        failures = llm.track_failures()  # inherited by the clarifier tasks pump starts
         try:
             await emit.put(_event("orchestrator", f"Starting run for meeting '{meeting_id}'."))
+            if not llm.LLM_AVAILABLE:
+                await emit.put(
+                    _event(
+                        "orchestrator",
+                        "No ANTHROPIC_API_KEY is set, so every result in this meeting is placeholder "
+                        "text, not Claude.",
+                        "warning",
+                    )
+                )
             async for delta in _as_deltas(transcript_source):
                 ctx.add(delta)
                 if loop.due():
@@ -194,6 +204,16 @@ async def stream_run(
             else:
                 await _post_meeting(meeting_id, ctx, team or [], emit)
 
+            if failures:
+                await emit.put(
+                    _event(
+                        "orchestrator",
+                        "Some Claude calls failed, so parts of this meeting use placeholder text. "
+                        + " ".join(failures[:3]),
+                        "warning",
+                        {"failures": failures},
+                    )
+                )
             await emit.put(
                 _event(
                     "orchestrator",

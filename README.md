@@ -13,7 +13,7 @@ Kompass sits alongside a consultant's existing tools (Teams, Outlook, Azure DevO
 
 Consultants spend hours on low-leverage admin: writing follow-up emails, status updates, project plans, and final reports. They also burn meetings trying to pin down vague client requirements. Kompass fixes both.
 
-**Validated with 5 Sogeti consultants — 4 out of 5 confirmed the pain.**
+**Validated with 5 consultants: 4 out of 5 confirmed the pain.**
 
 ## What It Does
 
@@ -79,13 +79,49 @@ docker compose up -d --build
 Open **http://localhost:8000**, enter the `API_TOKEN` when asked, done.
 
 - First build takes a few minutes (it downloads the models); later starts take seconds.
+  The image is about 1.2 GB on disk (under 400 MB to download): the speech
+  engine, the embedding engine and their models, so it works offline.
 - Meetings live in the `kompass_data` Docker volume and survive restarts and upgrades.
-- Use Chrome or Edge. Browsers only allow the microphone on `localhost` or
-  HTTPS, so on a server put Kompass behind an HTTPS reverse proxy (Caddy,
-  nginx, a cloud load balancer). The proxy must allow WebSockets on `/ws/`
-  and must not buffer `/api/meetings/*/stream` (Server-Sent Events).
+- By default Kompass only listens on `127.0.0.1`. Use Chrome or Edge.
 - Only run one `kompass` container per database: running meetings live in
   that process's memory.
+
+### Check your Anthropic key
+
+Without `ANTHROPIC_API_KEY` everything still runs, but every result is
+placeholder text, and the app says so in a yellow banner. With a key:
+
+```bash
+docker compose exec kompass python -m app.selftest
+```
+
+It makes one tiny call per model (a fraction of a cent) and prints `OK` or
+the reason it failed: key rejected, model not available to your account, no
+credit, rate limit, or network. If a call fails during a real meeting, the
+meeting still finishes, and the banner says which parts are placeholders and why.
+
+### Put it on a server (HTTPS)
+
+Browsers only allow the microphone on `localhost` or HTTPS. The `https`
+profile adds Caddy, which gets and renews a free Let's Encrypt certificate:
+
+1. Point a domain (e.g. `kompass.example.com`) at the server and open ports 80 and 443.
+2. In `.env`, set `KOMPASS_DOMAIN=kompass.example.com`.
+3. Run `docker compose --profile https up -d --build` and open `https://kompass.example.com`.
+
+Using your own proxy instead? Forward to port 8000, allow WebSockets on
+`/ws/`, and don't buffer `/api/meetings/*/stream` (Server-Sent Events).
+
+### Back up meetings
+
+Safe while Kompass is running (a plain file copy can catch the database mid-write):
+
+```bash
+docker compose exec kompass python -c "import sqlite3; sqlite3.connect('/data/kompass.db').backup(sqlite3.connect('/data/kompass-backup.db'))"
+docker compose cp kompass:/data/kompass-backup.db ./kompass-backup.db
+```
+
+To restore, stop Kompass and copy the file back to `/data/kompass.db`.
 - Any variable from `backend/.env.example` can go in `.env`, for example
   `WHISPER_MODEL=small` on a machine with 8+ cores (then rebuild with
   `docker compose build --build-arg WHISPER_MODEL=small`).
@@ -238,8 +274,8 @@ See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the branching model and PR workflow
 
 ## Team
 
-Built during a 4-week Sogeti internship (Weeks 18–21) by a team of 2 (Lawer & Melvin).
+Built by Lawer & Melvin.
 
 ## License
 
-Internal project — Sogeti / Capgemini.
+All rights reserved. See [`LICENSE`](LICENSE).
