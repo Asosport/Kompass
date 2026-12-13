@@ -7,6 +7,7 @@ import StructuredEventFeed from "../components/StructuredEventFeed";
 import { useMeetingContext } from "../context/MeetingContext";
 import { apiFetch, apiUrl, errorDetail, meetingUrl } from "../lib/api";
 import type { TeamMember } from "../lib/types";
+import RunWarnings from "../components/RunWarnings";
 
 const SAMPLE_URL = "/sample_meetings/kickoff_transcript.txt";
 
@@ -175,6 +176,7 @@ export default function MeetingPage() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-6 p-6">
+      <RunWarnings />
       {backendOk === false ? (
         <div
           role="alert"

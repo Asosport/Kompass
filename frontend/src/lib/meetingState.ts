@@ -43,6 +43,8 @@ export type MeetingStreamState = {
   error: string | null;
   /** The transcript of a paste-mode run, kept apart from live transcript lines. */
   pastedTranscript: string | null;
+  /** Server warnings, e.g. "no API key" or "Claude calls failed". */
+  warnings: string[];
 };
 
 export const initialMeetingState: MeetingStreamState = {
@@ -60,6 +62,7 @@ export const initialMeetingState: MeetingStreamState = {
   isDone: false,
   error: null,
   pastedTranscript: null,
+  warnings: [],
 };
 
 export function applyEvent(prev: MeetingStreamState, raw: StreamEvent): MeetingStreamState {
@@ -126,6 +129,9 @@ export function applyEvent(prev: MeetingStreamState, raw: StreamEvent): MeetingS
   }
   if (raw.event === "status") {
     next.status = data;
+  }
+  if (raw.event === "warning" && raw.message && !prev.warnings.includes(raw.message)) {
+    next.warnings = [...prev.warnings, raw.message];
   }
   if (raw.event === "error") {
     next.error = raw.message || "The run failed on the server.";
