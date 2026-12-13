@@ -1,11 +1,37 @@
+# Run everything:   docker compose up -d --build
+# Then open:        http://localhost:8000
+#
+# Settings come from .env next to this file (copy .env.example). Any variable
+# from backend/.env.example can go there too. API_TOKEN is required on
+# purpose: a container is how this gets put on a server.
+
 services:
-  qdrant:
-    image: qdrant/qdrant:latest
+  kompass:
+    build: .
+    image: kompass:1.0.0
     ports:
-      - "6333:6333"
-      - "6334:6334"
+      - "8000:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      API_TOKEN: ${API_TOKEN:?Set API_TOKEN in a .env file next to docker-compose.yml}
+      QDRANT_HOST: qdrant
+      QDRANT_PORT: "6333"
+    volumes:
+      - kompass_data:/data
+    depends_on:
+      - qdrant
+    restart: unless-stopped
+
+  qdrant:
+    image: qdrant/qdrant:v1.20.1
     volumes:
       - qdrant_data:/qdrant/storage
+    restart: unless-stopped
+    # Not published: only the kompass container talks to it. For local
+    # development against a bare uvicorn, use: docker compose -f docker-compose.dev.yml up -d
 
 volumes:
+  kompass_data:
   qdrant_data:

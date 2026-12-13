@@ -32,6 +32,10 @@ class Settings(BaseSettings):
     # SQLite file for meetings, event history and uploaded documents.
     database_path: str = str(Path(__file__).resolve().parents[1] / "data" / "kompass.db")
 
+    # Built frontend (frontend/dist) to serve from this process, so the whole
+    # app runs on one port. Unset in development, where Vite serves the UI.
+    static_dir: str | None = None
+
     # Shared access token. When set, every /api route and the audio socket
     # require it. Leave unset only for local development.
     api_token: str | None = None

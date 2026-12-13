@@ -65,13 +65,41 @@ by the same reducer that drew it live.
 | Real-time | WebSocket (audio in), Server-Sent Events (events out) |
 | Output formats | python-docx, .eml drafts |
 
-## Getting Started
+## Run it (Docker, recommended)
+
+Needs only Docker. Everything runs in one container on one port, with the
+Whisper and embedding models baked into the image.
+
+```powershell
+Copy-Item .env.example .env     # macOS/Linux: cp .env.example .env
+# Edit .env: set API_TOKEN (any long random string) and ANTHROPIC_API_KEY
+docker compose up -d --build
+```
+
+Open **http://localhost:8000**, enter the `API_TOKEN` when asked, done.
+
+- First build takes a few minutes (it downloads the models); later starts take seconds.
+- Meetings live in the `kompass_data` Docker volume and survive restarts and upgrades.
+- Use Chrome or Edge. Browsers only allow the microphone on `localhost` or
+  HTTPS, so on a server put Kompass behind an HTTPS reverse proxy (Caddy,
+  nginx, a cloud load balancer). The proxy must allow WebSockets on `/ws/`
+  and must not buffer `/api/meetings/*/stream` (Server-Sent Events).
+- Only run one `kompass` container per database: running meetings live in
+  that process's memory.
+- Any variable from `backend/.env.example` can go in `.env`, for example
+  `WHISPER_MODEL=small` on a machine with 8+ cores (then rebuild with
+  `docker compose build --build-arg WHISPER_MODEL=small`).
+- Upgrading Qdrant by more than one minor version can make it refuse its old
+  storage. Vectors are only a search index: delete the `qdrant_data` volume
+  and re-upload documents if that happens.
+
+## Development
 
 ### Prerequisites
 
 - Python 3.11+
 - Node.js 18+
-- Docker
+- Docker (only for Qdrant, optional)
 
 ### Backend
 
@@ -81,8 +109,8 @@ python -m venv venv
 .\venv\Scripts\Activate.ps1
 pip install -r requirements-dev.txt
 
-# From repo root:
-docker compose up -d
+# Optional, from repo root: Qdrant on localhost:6333
+docker compose -f docker-compose.dev.yml up -d
 uvicorn app.main:app --reload --port 8000
 ```
 
@@ -95,6 +123,8 @@ cd frontend
 npm install
 npm run dev
 ```
+
+Open http://localhost:5173 (Vite proxies the API to port 8000).
 
 ### Environment Variables
 
