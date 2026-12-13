@@ -129,10 +129,19 @@ export function useAudioCapture(meetingId: string, preferredDeviceId?: string) {
         ? "The browser or OS reports this track as muted. Check your system input settings."
         : null;
 
-      const capture = await startPcmCapture(ctx, stream, (pcm, level) => {
-        if (level > levelsRef.current[key]) levelsRef.current[key] = level;
-        wsRef.current?.send(pcm, SOURCE_LABEL[key]);
-      });
+      const capture = await startPcmCapture(
+        ctx,
+        stream,
+        (pcm, level) => {
+          if (level > levelsRef.current[key]) levelsRef.current[key] = level;
+          wsRef.current?.send(pcm, SOURCE_LABEL[key]);
+        },
+        (mode) =>
+          setState((prev) => ({
+            ...prev,
+            captureMode: `${mode} · ${ctx.sampleRate} Hz → 16 kHz · WebSocket (worklet stalled)`,
+          }))
+      );
 
       sourcesRef.current[key] = { stream, capture };
       // If the user ends the share from the browser's own UI, detach cleanly.

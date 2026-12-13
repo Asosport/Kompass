@@ -8,11 +8,12 @@ share before a kickoff: PDF, Word, and plain text / markdown.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
 from pathlib import PurePath
 
-from app.embeddings import embed_text
+from app import embeddings
 from app.vectorstore import get_vector_store
 
 logger = logging.getLogger(__name__)
@@ -84,15 +85,17 @@ def chunk_text(text: str, max_chars: int = CHUNK_CHARS) -> list[str]:
 
 async def ingest_document(content: bytes, filename: str, meeting_id: str) -> str:
     """Extract text, index its chunks for ``meeting_id``, and return the text."""
-    text = extract_text(content, filename).strip()
+    text = (await asyncio.to_thread(extract_text, content, filename)).strip()
     if not text:
         return ""
     store = await get_vector_store()
-    for i, chunk in enumerate(chunk_text(text)):
+    chunks = chunk_text(text)
+    vectors = await asyncio.to_thread(embeddings.embed_many, chunks)
+    for i, (chunk, vector) in enumerate(zip(chunks, vectors, strict=True)):
         await store.upsert(
             item_id=f"{meeting_id}:doc:{filename}:{i}",
             payload={"meeting_id": meeting_id, "filename": filename, "text": chunk},
-            vector=embed_text(chunk),
+            vector=vector,
         )
     return text
 
@@ -108,7 +111,8 @@ async def context_for(meeting_id: str, full_document: str | None, query: str) ->
     if len(full_document) <= INLINE_DOC_CHARS or not query.strip():
         return full_document[:INLINE_DOC_CHARS]
     store = await get_vector_store()
-    hits = await store.search(query_vector=embed_text(query), meeting_id=meeting_id, limit=5)
+    vector = await asyncio.to_thread(embeddings.embed_text, query[-4000:])
+    hits = await store.search(query_vector=vector, meeting_id=meeting_id, limit=5)
     chunks = [h["payload"].get("text", "") for h in hits if h["payload"].get("text")]
     if not chunks:
         return full_document[:INLINE_DOC_CHARS]

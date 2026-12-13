@@ -8,7 +8,8 @@ crosses the threshold.
 
 from __future__ import annotations
 
-from app.embeddings import cosine, embed_text, tokenize
+from app import embeddings
+from app.embeddings import cosine, tokenize
 
 
 def _jaccard(a: set[str], b: set[str]) -> float:
@@ -21,11 +22,11 @@ def _jaccard(a: set[str], b: set[str]) -> float:
 class QuestionDedup:
     def __init__(
         self,
-        embedding_threshold: float = 0.8,
+        embedding_threshold: float | None = None,
         jaccard_threshold: float = 0.6,
         max_history: int = 128,
     ) -> None:
-        self.embedding_threshold = embedding_threshold
+        self.embedding_threshold = embedding_threshold or embeddings.duplicate_threshold()
         self.jaccard_threshold = jaccard_threshold
         self.max_history = max_history
         self._questions: list[str] = []
@@ -37,7 +38,7 @@ class QuestionDedup:
         tokens = set(tokenize(question))
         if not tokens:
             return False
-        emb = embed_text(question)
+        emb = embeddings.embed_text(question)
         for existing_emb, existing_tokens in zip(self._embeddings, self._token_sets, strict=True):
             if cosine(emb, existing_emb) >= self.embedding_threshold:
                 return False

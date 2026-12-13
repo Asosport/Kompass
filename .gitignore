@@ -79,3 +79,6 @@ qdrant_storage/
 
 # TypeScript incremental build info
 *.tsbuildinfo
+
+# --- Local data ---
+backend/data/kompass.db*

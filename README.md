@@ -38,8 +38,14 @@ FastAPI backend
   │     live:  clarifier rounds in the background (never block transcription)
   │     after: synthesizer -> (communicator || planner) -> matcher -> status
   ├── Documents ─── PDF/DOCX/text -> chunks -> Qdrant (per-meeting filter)
+  ├── Store ─────── SQLite: meetings, every event, documents (replayable)
   └── LLM layer ─── Claude structured outputs (Sonnet 5.5 + Haiku 5.5)
 ```
+
+A run lives on the server, not in the browser tab. Closing or reloading the
+page does not stop it: the page re-attaches (or replays a finished meeting
+from SQLite) on load. Every event is stored, so a reopened meeting is rebuilt
+by the same reducer that drew it live.
 
 ## Tech Stack
 
@@ -51,7 +57,9 @@ FastAPI backend
 | Transcription | faster-whisper, local, pause-aligned chunks |
 | Orchestration | Custom async orchestrator + Pydantic |
 | Vector DB | Qdrant (Docker), in-memory fallback |
-| Embeddings | Local feature hashing (no API key, lexical only) |
+| Embeddings | fastembed `bge-small-en-v1.5` (local ONNX, semantic); hash fallback |
+| Persistence | SQLite (`backend/data/kompass.db`) |
+| Auth | One shared access token (`API_TOKEN`) |
 | Document parsing | pypdf, python-docx |
 | Frontend | React, Tailwind |
 | Real-time | WebSocket (audio in), Server-Sent Events (events out) |
@@ -100,9 +108,14 @@ Variables (see [`backend/.env.example`](backend/.env.example) for every option):
 
 ```env
 ANTHROPIC_API_KEY=sk-ant-...   # without it, every agent returns stub output
+API_TOKEN=some-long-random-string  # set this anywhere but your own laptop
 QDRANT_HOST=localhost          # optional: falls back to an in-memory store
 QDRANT_PORT=6333
 ```
+
+With `API_TOKEN` set, every `/api` call needs `Authorization: Bearer <token>`
+and the audio socket needs `?token=<token>`. The frontend asks for the token
+once and keeps it in the browser's localStorage. `/health` stays open.
 
 ### Tests and lint
 
@@ -122,15 +135,21 @@ VITE_WS_URL=ws://localhost:8000/ws/audio
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/health` | Health check (also reports whether an LLM key is set) |
-| POST | `/api/meetings/{id}/stream` | SSE run. Body: `{transcript, live, team}` |
+| GET | `/health` | Health check: LLM key set, auth on, embedding backend (no token needed) |
+| POST | `/api/meetings/{id}/stream` | Start a run and stream it as SSE. Body: `{transcript, live, team}`. 409 if the id already ran |
+| GET | `/api/meetings/{id}/stream` | Replay a stored meeting, then follow it live if it is still running |
+| GET | `/api/meetings` | List meetings (newest first) |
+| GET | `/api/meetings/{id}` | One meeting: title, mode, status, team |
+| DELETE | `/api/meetings/{id}` | Delete a finished meeting, its events, documents and vectors |
 | WS | `/ws/audio/{id}` | Framed 16 kHz PCM from the browser (live mode) |
 | POST | `/api/meetings/{id}/live/stop` | End live audio; drafts are generated and streamed |
 | POST | `/api/meetings/{id}/live/inject-demo` | Feed the bundled demo WAV through the live pipeline |
 | GET | `/api/live/health` | Whisper model + demo audio check |
 | POST | `/api/meetings/{id}/documents` | Upload PDF, DOCX or text for context (20 MB max) |
+| GET | `/api/meetings/{id}/documents` | Documents stored for a meeting |
 
-Meeting ids are 1-64 characters of `[A-Za-z0-9_-]`; the frontend generates a random one per session.
+Meeting ids are 1-64 characters of `[A-Za-z0-9_-]`. The frontend generates a
+random one per meeting; `/?m=<id>` opens a specific meeting.
 
 ## Project Structure
 
@@ -176,9 +195,11 @@ kompass/
 
 ## Known limits
 
-- **No persistence and no auth.** Meetings live in memory and vanish on restart; anyone who can reach the API can use it. Both need deciding before real client use.
-- **Local Whisper `base` on CPU** is fine for demos, weak for real meetings (accents, crosstalk). A streaming speech-to-text service would be the upgrade.
-- **Embeddings are lexical**, not semantic: good for dedup and keyword retrieval, not paraphrase matching.
+- **Auth is one shared secret**, not per-user accounts. Fine for one team; anything wider needs SSO in front of it. Anyone with the token sees every meeting.
+- **A server restart interrupts running meetings.** Finished meetings survive; a meeting that was mid-run is marked `interrupted` and keeps whatever it produced so far.
+- **SQLite means one backend process.** Runs live in that process's memory; running two workers behind a load balancer would split them. Move to Postgres and a shared queue before scaling out.
+- **Local Whisper `base` on CPU** handles clear speech (a vocabulary prompt, `WHISPER_VOCABULARY`, fixes product names), but struggles with accents and crosstalk. `small` is more accurate but runs at about half realtime per channel on 4 cores, too tight for two live channels; use it on 8+ cores or a GPU. A streaming speech-to-text service is the bigger upgrade.
+- **Semantic embeddings download a ~70 MB model** on first start (cached afterwards). Offline machines fall back to lexical hash embeddings automatically; `/health` says which one is active.
 - **Speakers are channels, not people:** `consultant` is your mic, `client` is the shared meeting window. In-room meetings on one mic are all `consultant`.
 
 ## Contributing

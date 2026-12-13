@@ -131,6 +131,8 @@ def _run_whisper(audio: np.ndarray) -> list[tuple[str, float, float]]:
         beam_size=5,
         vad_filter=True,
         condition_on_previous_text=False,
+        # Biases decoding toward project terms ("Kompass", not "Compass").
+        hotwords=get_settings().whisper_vocabulary or None,
     )
     return [(seg.text.strip(), seg.start, seg.end) for seg in segments]
 

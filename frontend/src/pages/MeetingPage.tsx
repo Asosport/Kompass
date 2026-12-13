@@ -5,8 +5,7 @@ import DocumentUpload from "../components/DocumentUpload";
 import LiveTranscript from "../components/LiveTranscript";
 import StructuredEventFeed from "../components/StructuredEventFeed";
 import { useMeetingContext } from "../context/MeetingContext";
-import { useMeetingStream } from "../hooks/useMeetingStream";
-import { apiUrl, meetingUrl } from "../lib/api";
+import { apiFetch, apiUrl, errorDetail, meetingUrl } from "../lib/api";
 import type { TeamMember } from "../lib/types";
 
 const SAMPLE_URL = "/sample_meetings/kickoff_transcript.txt";
@@ -28,7 +27,11 @@ function parseTeam(text: string): TeamMember[] {
 export default function MeetingPage() {
   const {
     meetingId,
-    setMeetingId,
+    meeting,
+    loadState,
+    start,
+    newMeeting,
+    pastedTranscript,
     clarifications,
     transcriptLines,
     events,
@@ -38,17 +41,36 @@ export default function MeetingPage() {
     status,
     backendPcmFrames,
   } = useMeetingContext();
-  const { start, stop } = useMeetingStream();
   const audioRef = useRef<AudioCaptureHandle>(null);
   const [transcript, setTranscript] = useState(
     "Client wants a dashboard quickly but priorities and success metrics are still vague."
   );
-  const [liveMode, setLiveMode] = useState(false);
+  const [liveStarted, setLiveStarted] = useState(false);
   const [backendOk, setBackendOk] = useState<boolean | null>(null);
   const [liveHint, setLiveHint] = useState<string | null>(null);
   const [teamText, setTeamText] = useState("");
   const [liveEnding, setLiveEnding] = useState(false);
   const team = parseTeam(teamText);
+  const liveMode = liveStarted || meeting?.mode === "live";
+  const hasRun = loadState !== "fresh";
+
+  // A reopened meeting shows the inputs it ran with.
+  useEffect(() => {
+    if (meeting?.team.length) {
+      setTeamText(meeting.team.map((m) => (m.role ? `${m.name} - ${m.role}` : m.name)).join("\n"));
+    }
+  }, [meeting]);
+
+  useEffect(() => {
+    if (pastedTranscript) setTranscript(pastedTranscript);
+  }, [pastedTranscript]);
+
+  // Switching meetings resets the per-meeting UI.
+  useEffect(() => {
+    setLiveStarted(false);
+    setLiveEnding(false);
+    setLiveHint(null);
+  }, [meetingId]);
 
   useEffect(() => {
     const check = async () => {
@@ -77,7 +99,7 @@ export default function MeetingPage() {
   };
 
   const startPasteRun = () => {
-    setLiveMode(false);
+    setLiveStarted(false);
     setLiveHint(null);
     start({ transcript, team });
   };
@@ -86,7 +108,7 @@ export default function MeetingPage() {
     setLiveEnding(true);
     setLiveHint("Meeting ended. Drafting the follow-up, plan and status update…");
     try {
-      await fetch(meetingUrl(meetingId, "/live/stop"), { method: "POST" });
+      await apiFetch(meetingUrl(meetingId, "/live/stop"), { method: "POST" });
     } catch {
       /* closing the audio socket below also ends the session */
     }
@@ -95,25 +117,19 @@ export default function MeetingPage() {
   };
 
   const testWhisperPipeline = async () => {
-    if (!isStreaming || !liveMode) {
+    if (!isStreaming || !liveStarted) {
       setLiveHint("Start a live meeting first, then run the pipeline test.");
       return;
     }
     setLiveHint("Injecting demo speech into Whisper pipeline…");
     const url = meetingUrl(meetingId, "/live/inject-demo");
     try {
-      const res = await fetch(url, { method: "POST" });
-      let data: { status?: string; frames?: number; message?: string; detail?: string };
-      try {
-        data = (await res.json()) as typeof data;
-      } catch {
-        data = {};
-      }
+      const res = await apiFetch(url, { method: "POST" });
       if (!res.ok) {
-        const detail = data.message ?? data.detail ?? res.statusText;
-        setLiveHint(`Pipeline test failed (HTTP ${res.status}): ${detail}`);
+        setLiveHint(`Pipeline test failed (HTTP ${res.status}): ${await errorDetail(res)}`);
         return;
       }
+      const data = (await res.json()) as { status?: string; frames?: number; message?: string };
       if (data.status === "injected") {
         setLiveHint(
           `Demo audio sent (${data.frames ?? "?"} frames). Transcript lines should appear in ~30–90s.`
@@ -127,7 +143,7 @@ export default function MeetingPage() {
   };
 
   const startLiveMeeting = async () => {
-    setLiveMode(true);
+    setLiveStarted(true);
     setLiveEnding(false);
     setLiveHint("Starting live session. Allow the microphone when prompted.");
     try {
@@ -171,7 +187,7 @@ export default function MeetingPage() {
         </div>
       ) : null}
 
-      <AudioCapture ref={audioRef} meetingId={meetingId} liveActive={liveMode && isStreaming} />
+      <AudioCapture ref={audioRef} meetingId={meetingId} liveActive={liveStarted && isStreaming} />
       <DocumentUpload meetingId={meetingId} />
 
       {liveMode || transcriptLines.length > 0 ? (
@@ -189,16 +205,33 @@ export default function MeetingPage() {
             Paste a transcript, or run a <strong>live meeting</strong> with your mic.
           </p>
 
-          <label className="mt-4 block text-sm font-medium text-slate-700" htmlFor="meeting-id">
-            Meeting ID
-          </label>
-          <input
-            id="meeting-id"
-            className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-            value={meetingId}
-            onChange={(e) => setMeetingId(e.target.value)}
-            disabled={isStreaming}
-          />
+          <div className="mt-4 flex items-center justify-between gap-3 rounded-md bg-slate-50 px-3 py-2">
+            <div className="min-w-0 text-sm">
+              <span className="text-slate-500">Meeting </span>
+              <code className="text-xs text-slate-800">{meetingId}</code>
+              {meeting?.title ? (
+                <p className="truncate text-xs text-slate-600" title={meeting.title}>
+                  {meeting.title}
+                </p>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              onClick={newMeeting}
+              disabled={isStreaming && liveStarted && !liveEnding}
+              className="shrink-0 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              New meeting
+            </button>
+          </div>
+          {loadState === "loading" ? (
+            <p className="mt-2 text-xs text-slate-500">Loading this meeting…</p>
+          ) : hasRun && !isStreaming ? (
+            <p className="mt-2 text-xs text-slate-500">
+              This meeting has already run{meeting?.status === "interrupted" ? " (interrupted)" : ""}. Start a
+              new meeting to run again.
+            </p>
+          ) : null}
 
           <label className="mt-4 block text-sm font-medium text-slate-700" htmlFor="team">
             Team (optional, one per line: <span className="font-normal">Name - role</span>)
@@ -209,7 +242,7 @@ export default function MeetingPage() {
             placeholder={"Ana Lopez - engagement lead\nBo Chen - data analyst"}
             value={teamText}
             onChange={(e) => setTeamText(e.target.value)}
-            disabled={isStreaming}
+            disabled={isStreaming || hasRun}
           />
           <p className="mt-1 text-xs text-slate-500">
             {team.length > 0
@@ -225,14 +258,14 @@ export default function MeetingPage() {
             className="mt-1 h-32 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
             value={transcript}
             onChange={(e) => setTranscript(e.target.value)}
-            disabled={liveMode && isStreaming}
+            disabled={hasRun}
           />
 
           <div className="mt-4 flex flex-wrap gap-2">
             <button
               type="button"
               onClick={() => void loadSample()}
-              disabled={isStreaming && liveMode}
+              disabled={hasRun}
               className="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
             >
               Load sample transcript
@@ -240,7 +273,7 @@ export default function MeetingPage() {
             <button
               type="button"
               onClick={startPasteRun}
-              disabled={isStreaming}
+              disabled={hasRun}
               className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-60"
             >
               {isStreaming && !liveMode ? "Streaming…" : "Run transcript"}
@@ -248,14 +281,14 @@ export default function MeetingPage() {
             <button
               type="button"
               onClick={() => void startLiveMeeting()}
-              disabled={isStreaming}
+              disabled={hasRun}
               className="rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-60"
             >
               {isStreaming && liveMode ? "Live meeting…" : "Start live meeting"}
             </button>
             {isStreaming && liveMode && liveEnding ? (
               <span className="self-center text-sm text-slate-600">Drafting outputs…</span>
-            ) : isStreaming && liveMode ? (
+            ) : isStreaming && liveStarted ? (
               <>
                 <button
                   type="button"
@@ -272,14 +305,8 @@ export default function MeetingPage() {
                   End live meeting
                 </button>
               </>
-            ) : isStreaming ? (
-              <button
-                type="button"
-                onClick={stop}
-                className="rounded-md border border-rose-300 px-3 py-2 text-sm text-rose-700"
-              >
-                Stop stream
-              </button>
+            ) : isStreaming && liveMode ? (
+              <span className="self-center text-sm text-slate-600">Audio ended. Drafting outputs…</span>
             ) : null}
           </div>
 

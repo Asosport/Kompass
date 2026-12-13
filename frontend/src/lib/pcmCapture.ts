@@ -2,15 +2,23 @@
  * Microphone / tab audio -> 16 kHz mono Int16 frames of ~100 ms.
  *
  * Uses an AudioWorklet (off the main thread) and falls back to the
- * deprecated ScriptProcessor only if the worklet module cannot be loaded.
+ * deprecated ScriptProcessor if the worklet module cannot be loaded, or if
+ * the worklet loads but produces no frames (seen on some Bluetooth and
+ * virtual devices). The worklet emits a frame every 100 ms even in silence,
+ * so "no frames at all" means it is not running, not that the room is quiet.
  */
 
+export type CaptureMode = "worklet" | "script-processor";
+
 export type PcmCaptureHandle = {
-  mode: "worklet" | "script-processor";
+  mode: CaptureMode;
   stop: () => void;
 };
 
 type FrameHandler = (pcm: Int16Array, level: number) => void;
+
+/** How long the worklet gets to deliver its first frame before we give up on it. */
+const WORKLET_WATCHDOG_MS = 2500;
 
 const TARGET_RATE = 16_000;
 const FRAME_SAMPLES = 1600; // 100 ms at 16 kHz
@@ -34,7 +42,8 @@ async function loadWorklet(ctx: AudioContext): Promise<boolean> {
 export async function startPcmCapture(
   ctx: AudioContext,
   stream: MediaStream,
-  onFrame: FrameHandler
+  onFrame: FrameHandler,
+  onModeChange?: (mode: CaptureMode) => void
 ): Promise<PcmCaptureHandle> {
   const source = ctx.createMediaStreamSource(stream);
   const mute = ctx.createGain();
@@ -49,18 +58,39 @@ export async function startPcmCapture(
       channelCountMode: "explicit",
       channelInterpretation: "speakers",
     });
+    let gotFrame = false;
     node.port.onmessage = (event: MessageEvent<{ pcm: ArrayBuffer; level: number }>) => {
+      gotFrame = true;
       onFrame(new Int16Array(event.data.pcm), event.data.level);
     };
     source.connect(node);
     node.connect(mute);
-    return {
+
+    let fallback: PcmCaptureHandle | null = null;
+    const handle: PcmCaptureHandle = {
       mode: "worklet",
       stop: () => {
+        window.clearTimeout(watchdog);
         node.port.onmessage = null;
-        safeDisconnect(source, node, mute);
+        if (fallback) {
+          fallback.stop();
+        } else {
+          safeDisconnect(source, node, mute);
+        }
       },
     };
+    const watchdog = window.setTimeout(() => {
+      const trackLive = stream.getAudioTracks().some((t) => t.readyState === "live");
+      if (gotFrame || !trackLive || ctx.state !== "running") return;
+      console.warn("[Kompass] AudioWorklet produced no audio; switching to ScriptProcessor.");
+      node.port.onmessage = null;
+      safeDisconnect(node);
+      source.disconnect();
+      fallback = startScriptProcessor(ctx, source, mute, onFrame);
+      handle.mode = fallback.mode;
+      onModeChange?.(fallback.mode);
+    }, WORKLET_WATCHDOG_MS);
+    return handle;
   }
 
   return startScriptProcessor(ctx, source, mute, onFrame);
