@@ -2,11 +2,12 @@
 
 **AI Engagement Copilot for Consulting Projects**
 
-> **Status: complete (v1.0.0).** Kompass started as a 4-week prototype and
-> has since been fully reworked into a finished, deployable 1.0: working live
-> transcription, saved meetings, access control, and a one-command Docker
-> setup. Active development is paused for now; bugs may still get fixed.
-> See [`CHANGELOG.md`](CHANGELOG.md) for everything that changed.
+> **Status: complete (v1.0.0).** Kompass started as a 4-week prototype built
+> during our internship at Sogeti (part of Capgemini). It has since been fully
+> reworked into a finished, deployable 1.0: working live transcription, saved
+> meetings, access control, and a one-command Docker setup. Active development
+> is paused for now; bugs may still get fixed. See [`CHANGELOG.md`](CHANGELOG.md)
+> for everything that changed.
 
 ![Kompass during a meeting: live transcript and prioritized clarifying questions](docs/images/live-meeting.jpg)
 
@@ -21,7 +22,7 @@ Kompass sits alongside a consultant's existing tools (Teams, Outlook, Azure DevO
 
 Consultants spend hours on low-leverage admin: writing follow-up emails, status updates, project plans, and final reports. They also burn meetings trying to pin down vague client requirements. Kompass fixes both.
 
-**Validated with 5 consultants: 4 out of 5 confirmed the pain.**
+**Validated with 5 Sogeti consultants: 4 out of 5 confirmed the pain.**
 
 ## What It Does
 
@@ -293,7 +294,8 @@ See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the branching model and PR workflow
 
 ## Team
 
-Built by Lawer & Melvin.
+Built by Lawer & Melvin during our internship at Sogeti, part of Capgemini.
+Thanks to the Sogeti consultants who tested the idea and gave feedback.
 
 ## License
 
