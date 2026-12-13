@@ -13,15 +13,19 @@ type AudioCaptureProps = {
   liveActive?: boolean;
 };
 
-const UPLOAD_STATUS_LABEL: Record<string, string> = {
-  idle: "ready",
-  sending: "sending",
+const CONNECTION_LABEL: Record<string, string> = {
+  idle: "not connected",
+  connecting: "connecting",
+  open: "connected",
+  closed: "closed",
   error: "error",
 };
 
-const UPLOAD_STATUS_DOT: Record<string, string> = {
+const CONNECTION_DOT: Record<string, string> = {
   idle: "bg-slate-300",
-  sending: "bg-emerald-500",
+  connecting: "bg-amber-400",
+  open: "bg-emerald-500",
+  closed: "bg-slate-300",
   error: "bg-rose-500",
 };
 
@@ -68,11 +72,10 @@ const AudioCapture = forwardRef<AudioCaptureHandle, AudioCaptureProps>(function 
     consultant,
     client,
     status,
-    uploadStatus,
+    connection,
     framesSent,
-    framesFailed,
+    framesDropped,
     micInfo,
-    contextState,
     captureMode,
     error,
   } = state;
@@ -86,15 +89,15 @@ const AudioCapture = forwardRef<AudioCaptureHandle, AudioCaptureProps>(function 
         <div>
           <h2 className="text-lg font-semibold text-slate-900">Live audio</h2>
           <p className="mt-1 text-sm text-slate-600">
-            Watch the meter while you speak — green means Kompass hears you.
+            Watch the meter while you speak. Green means Kompass hears you.
           </p>
         </div>
         <div className="flex items-center gap-2 text-xs text-slate-500">
           <span
-            className={`inline-block h-2 w-2 rounded-full ${UPLOAD_STATUS_DOT[uploadStatus] ?? "bg-slate-300"}`}
+            className={`inline-block h-2 w-2 rounded-full ${CONNECTION_DOT[connection] ?? "bg-slate-300"}`}
             aria-hidden
           />
-          <span>upload {UPLOAD_STATUS_LABEL[uploadStatus] ?? uploadStatus}</span>
+          <span>audio link {CONNECTION_LABEL[connection] ?? connection}</span>
         </div>
       </header>
 
@@ -111,9 +114,9 @@ const AudioCapture = forwardRef<AudioCaptureHandle, AudioCaptureProps>(function 
         <div className="flex items-center justify-between gap-3">
           <p className="text-sm font-semibold text-slate-900">
             {anySound ? (
-              <span className="text-emerald-800">Sound detected — sending to server</span>
+              <span className="text-emerald-800">Sound detected, streaming to the server</span>
             ) : anyActive ? (
-              <span className="text-amber-800">Mic on — speak louder (no signal yet)</span>
+              <span className="text-amber-800">Mic on, no signal yet. Speak up.</span>
             ) : (
               <span className="text-slate-600">Mic off</span>
             )}
@@ -135,11 +138,11 @@ const AudioCapture = forwardRef<AudioCaptureHandle, AudioCaptureProps>(function 
         </div>
         {liveActive || anyActive ? (
           <p className="mt-2 text-xs text-slate-600">
-            Sent <strong>{framesSent}</strong> audio frames ({captureMode})
-            {framesFailed > 0 ? (
+            Sent <strong>{framesSent}</strong> audio frames{captureMode ? ` (${captureMode})` : ""}
+            {framesDropped > 0 ? (
               <span className="text-rose-700">
                 {" "}
-                · <strong>{framesFailed}</strong> failed — restart backend and refresh
+                · <strong>{framesDropped}</strong> dropped while the audio link was down
               </span>
             ) : null}
           </p>
@@ -147,14 +150,13 @@ const AudioCapture = forwardRef<AudioCaptureHandle, AudioCaptureProps>(function 
         {micInfo ? (
           <p className="mt-2 text-xs text-slate-500">
             Device: {micInfo}
-            {contextState ? ` · engine ${contextState}` : null}
           </p>
         ) : null}
         {anyActive && framesSent === 0 ? (
           <p className="mt-2 text-xs text-amber-800">
-            If the meter stays empty: try a different mic in the browser popup (avoid
-            &quot;Virtual Surround&quot; devices), check Windows Sound → Input is not muted,
-            then stop and restart the live meeting.
+            If the meter stays empty, pick a different mic below (avoid &quot;Virtual
+            Surround&quot; devices), check that your system input is not muted, then restart
+            the live meeting.
           </p>
         ) : null}
       </div>
@@ -220,7 +222,7 @@ const AudioCapture = forwardRef<AudioCaptureHandle, AudioCaptureProps>(function 
           disabled={!anyActive || status === "stopping"}
           className="rounded-md bg-rose-600 px-3 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {status === "stopping" ? "Stopping…" : "Stop audio"}
+          {status === "stopping" ? "Stopping…" : "Stop audio and end"}
         </button>
       </div>
 

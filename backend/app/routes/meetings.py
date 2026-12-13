@@ -2,28 +2,26 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
-
-from fastapi import APIRouter, Query, Request
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
-
+from collections.abc import AsyncIterator, Iterable
 from pathlib import Path
 
-from app.audio_util import pcm16_to_frames, wav_file_to_pcm16_mono_16k
-from app.meeting_hub import get_hub
-from app.models import AgentEvent
-from app.orchestrator import stream_run
-from app.sse import encode_done, encode_sse
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 
-_DEMO_WAV = (
-    Path(__file__).resolve().parent.parent.parent / "data" / "sample_audio" / "demo_speech.wav"
-)
+from app import meeting_hub, store
+from app.audio_util import pcm16_to_frames, wav_file_to_pcm16_mono_16k
+from app.models import AgentEvent, TeamMember
+from app.routes.ids import check_meeting_id
+from app.sse import KEEPALIVE, encode_sse
+from app.vectorstore import get_vector_store
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/meetings", tags=["meetings"])
+router = APIRouter(tags=["meetings"])
 
+_DEMO_WAV = Path(__file__).resolve().parents[2] / "data" / "sample_audio" / "demo_speech.wav"
+MAX_TRANSCRIPT_CHARS = 400_000
 SSE_HEADERS = {
     "Cache-Control": "no-cache",
     "Connection": "keep-alive",
@@ -32,162 +30,138 @@ SSE_HEADERS = {
 
 
 class StreamRequest(BaseModel):
-    transcript: str | None = None
+    transcript: str = Field(default="", max_length=MAX_TRANSCRIPT_CHARS)
     live: bool = False
+    team: list[TeamMember] = Field(default_factory=list, max_length=30)
 
 
-async def _event_stream_from_orchestrator(
-    meeting_id: str,
-    transcript: str | None,
-    live: bool,
-    document_context: str | None = None,
-) -> AsyncIterator[str]:
-    if live:
-        hub = get_hub(meeting_id)
-        if document_context:
-            hub.set_document_context(document_context)
-        queue = hub.attach_subscriber()
-        try:
-            await hub.start_orchestrator()
-            while True:
-                try:
-                    event = await asyncio.wait_for(queue.get(), timeout=15.0)
-                except TimeoutError:
-                    yield ": keepalive\n\n"
-                    continue
-                if event is None:
-                    break
-                yield encode_sse(event)
-        finally:
-            hub.detach_subscriber(queue)
-        yield encode_done(meeting_id)
-        return
-
-    source = transcript or "Kickoff meeting transcript placeholder."
+async def _sse(history: Iterable[AgentEvent], queue: asyncio.Queue | None, run=None) -> AsyncIterator[str]:
+    """Replay ``history`` then follow ``queue`` until the run ends."""
     try:
-        async for event in stream_run(
-            meeting_id=meeting_id,
-            transcript_source=source,
-            document_context=document_context,
-        ):
+        for event in history:
             yield encode_sse(event)
-    except Exception:
-        logger.exception("Orchestrator failed for meeting %s", meeting_id)
-        err = AgentEvent(
-            event="update",
-            source="orchestrator",
-            message="Run failed — check backend logs. Partial results may be missing.",
-        )
-        yield encode_sse(err)
-    yield encode_done(meeting_id)
+        if queue is None:
+            return
+        while True:
+            try:
+                event = await asyncio.wait_for(queue.get(), timeout=15.0)
+            except TimeoutError:
+                yield KEEPALIVE
+                continue
+            if event is None:
+                return
+            yield encode_sse(event)
+    finally:
+        if run is not None and queue is not None:
+            run.detach(queue)
 
 
-def _stream_response(meeting_id: str, transcript: str | None, live: bool) -> StreamingResponse:
-    hub = get_hub(meeting_id) if live else None
-    doc_ctx = hub.document_context if hub else None
-
-    async def generate() -> AsyncIterator[str]:
-        async for chunk in _event_stream_from_orchestrator(
-            meeting_id, transcript, live, document_context=doc_ctx
-        ):
-            yield chunk
-
-    return StreamingResponse(
-        generate(),
-        media_type="text/event-stream",
-        headers=SSE_HEADERS,
-    )
+def _attach(run: meeting_hub.MeetingRun) -> StreamingResponse:
+    history, queue = run.attach()
+    return StreamingResponse(_sse(history, queue, run), media_type="text/event-stream", headers=SSE_HEADERS)
 
 
-@router.get("/{meeting_id}/stream")
-async def meeting_stream(
-    meeting_id: str,
-    transcript: str | None = Query(default=None),
-    live: bool = Query(default=False),
-) -> StreamingResponse:
-    return _stream_response(meeting_id, transcript, live)
+@router.post("/api/meetings/{meeting_id}/stream")
+async def start_meeting(meeting_id: str, body: StreamRequest) -> StreamingResponse:
+    """Start a run and stream its events as SSE.
 
-
-@router.post("/{meeting_id}/stream")
-async def meeting_stream_post(meeting_id: str, body: StreamRequest) -> StreamingResponse:
-    """Start SSE with transcript in JSON body (avoids URL length limits)."""
-    return _stream_response(meeting_id, body.transcript, body.live)
-
-
-@router.post("/{meeting_id}/audio/pcm")
-async def ingest_pcm_chunk(
-    meeting_id: str,
-    request: Request,
-    source: str = Query(default="consultant"),
-) -> dict:
-    """Ingest raw int16 16 kHz mono PCM (same queue as WebSocket audio)."""
-    body = await request.body()
-    if len(body) < 2:
-        return {"ok": False, "error": "empty body"}
-    label = source if source in ("consultant", "client") else "consultant"
-    hub = get_hub(meeting_id)
-    await hub.start_orchestrator()
-    await hub.push_pcm(label, bytes(body))
-    return {"ok": True, "bytes": len(body), "source": label}
-
-
-@router.post("/{meeting_id}/live/inject-demo")
-async def live_inject_demo(meeting_id: str) -> dict:
-    """Push bundled demo speech through the live PCM → Whisper pipeline (no mic).
-
-    Start a live meeting (SSE) first, then call this to verify transcription works.
+    ``live=false`` processes the pasted transcript; ``live=true`` takes audio
+    from ``/ws/audio/{meeting_id}``. The run continues in the background if
+    the client disconnects; ``GET .../stream`` re-attaches.
     """
-    if not _DEMO_WAV.is_file():
-        return {
-            "status": "error",
-            "message": f"Demo WAV missing at {_DEMO_WAV}. Run scripts/make_demo_wav.ps1.",
-        }
-    hub = get_hub(meeting_id)
-    pcm = wav_file_to_pcm16_mono_16k(_DEMO_WAV)
-    frames = pcm16_to_frames(pcm)
-    for chunk in frames:
-        await hub.push_pcm("consultant", chunk)
-    await hub.end_pcm_stream()
-    return {
-        "status": "injected",
-        "meeting_id": meeting_id,
-        "frames": len(frames),
-        "pcm_bytes": len(pcm),
-    }
-
-
-@router.get("/{meeting_id}/live/health")
-async def live_pipeline_health(meeting_id: str) -> dict:
-    """Quick check that Whisper and demo audio are available."""
-    from app.transcription import preload_model  # noqa: PLC0415
-
-    whisper_ok = True
-    whisper_error: str | None = None
+    check_meeting_id(meeting_id)
+    if not body.live and not body.transcript.strip():
+        raise HTTPException(status_code=422, detail="Paste a transcript or start a live meeting.")
     try:
-        preload_model()
-    except Exception as exc:
-        whisper_ok = False
-        whisper_error = str(exc)
-    return {
-        "meeting_id": meeting_id,
-        "whisper_ok": whisper_ok,
-        "whisper_error": whisper_error,
-        "demo_wav_exists": _DEMO_WAV.is_file(),
-        "demo_wav_path": str(_DEMO_WAV),
-    }
+        run = await meeting_hub.start_run(
+            meeting_id,
+            mode="live" if body.live else "transcript",
+            transcript=body.transcript,
+            team=body.team,
+        )
+    except meeting_hub.MeetingAlreadyExistsError as exc:
+        raise HTTPException(
+            status_code=409, detail="This meeting already ran. Start a new meeting to run again."
+        ) from exc
+    return _attach(run)
 
 
-@router.post("/{meeting_id}/live/stop")
+@router.get("/api/meetings/{meeting_id}/stream")
+async def follow_meeting(meeting_id: str) -> StreamingResponse:
+    """Replay a meeting's events, then follow it live if it is still running."""
+    check_meeting_id(meeting_id)
+    run = meeting_hub.get_run(meeting_id)
+    if run is not None:
+        return _attach(run)
+    if await store.get_meeting(meeting_id) is None:
+        raise HTTPException(status_code=404, detail="Unknown meeting.")
+    history = await store.events(meeting_id)
+    return StreamingResponse(_sse(history, None), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+@router.get("/api/meetings")
+async def list_meetings() -> list[dict]:
+    return await store.list_meetings()
+
+
+@router.get("/api/meetings/{meeting_id}")
+async def get_meeting(meeting_id: str) -> dict:
+    check_meeting_id(meeting_id)
+    meeting = await store.get_meeting(meeting_id)
+    if meeting is None:
+        raise HTTPException(status_code=404, detail="Unknown meeting.")
+    return meeting
+
+
+@router.delete("/api/meetings/{meeting_id}")
+async def delete_meeting(meeting_id: str) -> dict:
+    check_meeting_id(meeting_id)
+    run = meeting_hub.get_run(meeting_id)
+    if run is not None and not run.finished:
+        raise HTTPException(status_code=409, detail="Meeting is still running.")
+    meeting_hub.forget(meeting_id)
+    deleted = await store.delete_meeting(meeting_id)
+    await (await get_vector_store()).delete_meeting(meeting_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Unknown meeting.")
+    return {"deleted": meeting_id}
+
+
+@router.post("/api/meetings/{meeting_id}/live/stop")
 async def live_stop(meeting_id: str) -> dict:
-    """End live audio ingestion and run synthesis when the user stops the meeting."""
-    hub = get_hub(meeting_id)
-    await hub.end_live_session()
+    """End audio ingestion; the live run then drafts its outputs."""
+    check_meeting_id(meeting_id)
+    run = meeting_hub.get_run(meeting_id)
+    if run is None or run.mode != "live":
+        raise HTTPException(status_code=404, detail="No live session for this meeting.")
+    await run.end_audio()
     return {"status": "ending", "meeting_id": meeting_id}
 
 
-@router.get("/{meeting_id}/clarifications/stream")
-async def clarifications_stream(
-    meeting_id: str,
-    transcript: str = Query(default="Kickoff meeting transcript placeholder."),
-) -> StreamingResponse:
-    return _stream_response(meeting_id, transcript, live=False)
+@router.post("/api/meetings/{meeting_id}/live/inject-demo")
+async def live_inject_demo(meeting_id: str) -> dict:
+    """Feed the bundled demo speech through the live pipeline (no mic needed)."""
+    check_meeting_id(meeting_id)
+    if not _DEMO_WAV.is_file():
+        raise HTTPException(status_code=404, detail=f"Demo WAV missing at {_DEMO_WAV}.")
+    run = meeting_hub.get_run(meeting_id)
+    if run is None or run.mode != "live" or run.finished:
+        raise HTTPException(status_code=409, detail="Start a live meeting first.")
+    frames = pcm16_to_frames(wav_file_to_pcm16_mono_16k(_DEMO_WAV))
+    for chunk in frames:
+        await run.push_pcm("consultant", chunk)
+    await run.end_audio()
+    return {"status": "injected", "meeting_id": meeting_id, "frames": len(frames)}
+
+
+@router.get("/api/live/health")
+async def live_pipeline_health() -> dict:
+    """Check that the Whisper model loads and the demo audio is present."""
+    from app.transcription import preload_model
+
+    try:
+        await asyncio.to_thread(preload_model)
+        whisper_ok, whisper_error = True, None
+    except Exception as exc:  # noqa: BLE001 - missing package, model download failure, etc.
+        whisper_ok, whisper_error = False, str(exc)
+    return {"whisper_ok": whisper_ok, "whisper_error": whisper_error, "demo_wav_exists": _DEMO_WAV.is_file()}

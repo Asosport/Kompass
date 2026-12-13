@@ -1,0 +1,22 @@
+# HTTPS in front of Kompass. Started by: docker compose --profile https up -d
+# Caddy gets and renews a Let's Encrypt certificate for KOMPASS_DOMAIN on its
+# own; the domain's DNS must point at this server and ports 80 and 443 must
+# be open. With KOMPASS_DOMAIN=localhost it uses a local self-signed cert.
+
+{$KOMPASS_DOMAIN} {
+	# Compress the UI, never the event stream (compression buffers it).
+	@ui not path /api/* /ws/*
+	encode @ui zstd gzip
+
+	reverse_proxy kompass:8000 {
+		# Pass Server-Sent Events through immediately.
+		flush_interval -1
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "same-origin"
+		-Server
+	}
+}

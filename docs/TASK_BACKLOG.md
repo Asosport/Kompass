@@ -14,10 +14,10 @@ Single source of truth for what Lawer and Melvin are working on. Keep it short, 
 
 | Area | Owner | Files |
 |---|---|---|
-| Frontend (React, Tailwind, shadcn, SSE client) | `@melvin` | `frontend/**` |
+| Frontend (React, Tailwind, SSE + WebSocket clients) | `@melvin` | `frontend/**` |
 | FastAPI shell + SSE endpoints | `@lawer` | `backend/app/main.py`, `backend/app/routes/**` |
 | Orchestrator (agent coordination) | `@melvin` | `backend/app/orchestrator.py` |
-| Listener Agent | `@lawer` | `backend/app/agents/listener.py` |
+| Documents (parsing, retrieval) | `@lawer` | `backend/app/documents.py` |
 | Clarification Agent (hero feature) | `@melvin` | `backend/app/agents/clarifier.py` |
 | Synthesizer Agent | `@lawer` | `backend/app/agents/synthesizer.py` |
 | Communicator Agent | `@lawer` | `backend/app/agents/communicator.py` |
@@ -80,7 +80,7 @@ Single source of truth for what Lawer and Melvin are working on. Keep it short, 
 - [x] @lawer Bug bash / integration fixes (WS framing, SSE contract)
 - [x] @lawer Final README pass + handover notes
 - [x] @melvin Demo script in `docs/DEMO_SCRIPT.md`
-- [ ] @melvin Internal demo to the 5 Sogeti consultants who validated the problem
+- [ ] @melvin Demo to the 5 consultants who validated the problem
 
 ## Branching cheatsheet
 
