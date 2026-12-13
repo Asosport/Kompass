@@ -1,13 +1,15 @@
 import { Link } from "react-router-dom";
 import { useMeetingContext } from "../context/MeetingContext";
+import RunWarnings from "../components/RunWarnings";
 
 export default function PlanPage() {
   const { plan, assignments, isDone } = useMeetingContext();
 
-  const milestones = (plan?.milestones as Array<Record<string, string>>) ?? [];
+  const milestones = (plan?.milestones as Array<Record<string, string | number>>) ?? [];
   const tasks = (plan?.tasks as Array<Record<string, string>>) ?? [];
   const assignmentList =
     (assignments?.assignments as Array<Record<string, string>>) ?? [];
+  const assigneeHeader = assignments?.mode === "team" ? "Assignee" : "Suggested role";
 
   const assigneeByTask = Object.fromEntries(
     assignmentList.map((a) => [a.task_id, a.assignee as string])
@@ -29,6 +31,7 @@ export default function PlanPage() {
 
   return (
     <div className="mx-auto max-w-4xl space-y-6 p-6">
+      <RunWarnings />
       <header>
         <Link to="/" className="text-sm text-slate-600 hover:text-slate-900">
           ← Back to meeting
@@ -48,9 +51,9 @@ export default function PlanPage() {
           </thead>
           <tbody>
             {milestones.map((m) => (
-              <tr key={m.name} className="border-b border-slate-100">
+              <tr key={String(m.name)} className="border-b border-slate-100">
                 <td className="py-2 pr-4 font-medium">{m.name}</td>
-                <td className="py-2 pr-4">{m.target_week}</td>
+                <td className="py-2 pr-4">Week {m.target_week}</td>
                 <td className="py-2 text-slate-600">{m.success_criteria}</td>
               </tr>
             ))}
@@ -67,7 +70,7 @@ export default function PlanPage() {
               <th className="py-2 pr-4">Title</th>
               <th className="py-2 pr-4">Effort</th>
               <th className="py-2 pr-4">Milestone</th>
-              <th className="py-2">Assignee</th>
+              <th className="py-2">{assigneeHeader}</th>
             </tr>
           </thead>
           <tbody>
@@ -77,7 +80,7 @@ export default function PlanPage() {
                 <td className="py-2 pr-4">{t.title}</td>
                 <td className="py-2 pr-4">{t.effort}</td>
                 <td className="py-2 pr-4 text-slate-600">{t.target_milestone}</td>
-                <td className="py-2 font-medium">{assigneeByTask[t.id] ?? "—"}</td>
+                <td className="py-2 font-medium">{assigneeByTask[t.id] ?? "unassigned"}</td>
               </tr>
             ))}
           </tbody>

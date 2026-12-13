@@ -76,3 +76,9 @@ qdrant_storage/
 *.docx
 !docs/**/*.docx
 *.eml
+
+# TypeScript incremental build info
+*.tsbuildinfo
+
+# --- Local data ---
+backend/data/kompass.db*

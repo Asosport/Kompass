@@ -1,57 +1,42 @@
-"""Planner Agent — milestones and tasks for a 4-week consulting engagement.
+"""Planner Agent: milestones and tasks for the engagement.
 
-Mirrors the structure of ``clarifier.py``:
-
-- A tight system prompt that bans generic boilerplate and pins the scale
-  expected of a Kompass plan (a handful of milestones, a dozen tasks).
-- A Pydantic schema (:class:`app.models.PlanBundle`) that the LLM emits
-  via the structured-output tool registered in ``app.llm``.
-- A deterministic fallback that returns a valid ``PlanBundle`` without
-  needing an API key, so CI and unkeyed dev machines keep working.
-
-The fallback also serves as the canonical reference for what a "valid"
-plan looks like — dependencies all resolve, milestones referenced by
-tasks all exist, and effort sizes are within the {S, M, L} alphabet.
+The LLM returns a ``PlanBundle`` through structured outputs; ``validate_bundle``
+then checks what the schema cannot (dangling milestone/dependency references,
+cycles, milestones past the end of the engagement). Anything invalid falls
+back to a deterministic plan so downstream agents always get the same shape.
 """
 
 from __future__ import annotations
 
 import logging
-import warnings
 
 from app import llm
-from app.models import Milestone, PlanBundle, Task
+from app.models import Milestone, PlanBundle, SynthesisResult, Task
 
 logger = logging.getLogger(__name__)
 
-_FALLBACK_WARNING_EMITTED = False
+SYSTEM_PROMPT = """You are a senior delivery lead planning a consulting engagement.
 
-SYSTEM_PROMPT = """You are a senior delivery lead planning a 4-week consulting engagement.
+You get a project synthesis (summary, objectives, risks, open questions) and the \
+engagement length in weeks. Produce milestones and tasks that close the engagement on time.
 
-You are given a project synthesis (summary + risks + meeting context). \
-Produce milestones and tasks that close the engagement on time.
-
-Hard rules:
-- Output via the emit_structured_output tool. Never return free text.
-- 2 to 4 milestones. Each one must be a verifiable outcome, not a phase \
-name ("Discovery complete" is good; "Discovery" is not).
-- 3 to 12 top-level tasks. Each task is something one person can finish; \
-if a task feels like it needs three people across a week, split it.
-- Task ids are short kebab-case slugs (e.g. 'confirm-stakeholders'). \
-Slugs must be unique inside this plan.
-- 'effort' uses S / M / L: S under half a day, M up to two days, L more \
-than two days. Prefer S/M; mark L only when the work genuinely cannot \
-be split further yet.
-- 'depends_on' references other task slugs in this same plan. Never a \
-slug that does not exist. Never circular.
-- 'target_milestone' must match the name of one of the milestones you \
-emit in this same plan.
-- Reject filler tasks like 'Set up project management' or 'Hold kickoff'. \
-Every task must move a milestone forward.
+Rules:
+- 2 to 6 milestones. Each is a verifiable outcome, not a phase name \
+("Discovery complete" is good; "Discovery" is not). target_week is the engagement \
+week (1 = first week) and must not exceed the engagement length.
+- 3 to 20 tasks. Each is something one person can finish; split anything bigger.
+- Task ids are unique kebab-case slugs (e.g. 'confirm-stakeholders').
+- effort: S under half a day, M up to two days, L more than two days. Prefer S/M.
+- depends_on only references slugs in this plan. No cycles.
+- target_milestone must exactly match the name of a milestone in this plan.
+- No filler tasks ("Set up project management", "Hold kickoff"). Every task moves \
+a milestone forward. Turn the open questions into tasks where they block work.
 """
 
+DEFAULT_ENGAGEMENT_WEEKS = 4
 
-def _fallback_bundle(synthesis_summary: str) -> PlanBundle:
+
+def fallback_bundle(synthesis_summary: str, weeks: int = DEFAULT_ENGAGEMENT_WEEKS) -> PlanBundle:
     """Deterministic plan used when no LLM key is available.
 
     Returns the same shape the LLM would return, so callers downstream
@@ -62,7 +47,7 @@ def _fallback_bundle(synthesis_summary: str) -> PlanBundle:
     milestones = [
         Milestone(
             name="Discovery complete",
-            target_week="Week 19",
+            target_week=1,
             success_criteria=(
                 "Success metrics, stakeholders, and approval flow are written "
                 "down and approved by the client sponsor."
@@ -70,7 +55,7 @@ def _fallback_bundle(synthesis_summary: str) -> PlanBundle:
         ),
         Milestone(
             name="Draft outputs complete",
-            target_week="Week 20",
+            target_week=min(2, weeks),
             success_criteria=(
                 "First versions of the client follow-up, internal brief, and "
                 "weekly status update are generated and reviewed internally."
@@ -78,10 +63,10 @@ def _fallback_bundle(synthesis_summary: str) -> PlanBundle:
         ),
         Milestone(
             name="Final delivery handover",
-            target_week="Week 21",
+            target_week=weeks,
             success_criteria=(
                 "Client has signed off on the final report and the team has "
-                "captured handover notes for the post-internship owner."
+                "captured handover notes for the client owner."
             ),
         ),
     ]
@@ -145,77 +130,61 @@ def _fallback_bundle(synthesis_summary: str) -> PlanBundle:
     return PlanBundle(milestones=milestones, tasks=tasks)
 
 
-def _warn_fallback_once() -> None:
-    global _FALLBACK_WARNING_EMITTED
-    if _FALLBACK_WARNING_EMITTED:
-        return
-    _FALLBACK_WARNING_EMITTED = True
-    warnings.warn(
-        "ANTHROPIC_API_KEY is not set; Planner is returning a stub plan. "
-        "Set the key in backend/.env to enable real planning.",
-        RuntimeWarning,
-        stacklevel=2,
-    )
+def _has_cycle(bundle: PlanBundle) -> bool:
+    deps = {t.id: list(t.depends_on) for t in bundle.tasks}
+    state: dict[str, int] = {}  # 1 = visiting, 2 = done
+
+    def visit(node: str) -> bool:
+        if state.get(node) == 1:
+            return True
+        if state.get(node) == 2:
+            return False
+        state[node] = 1
+        if any(visit(d) for d in deps.get(node, [])):
+            return True
+        state[node] = 2
+        return False
+
+    return any(visit(t) for t in deps)
 
 
-def _validate_bundle(bundle: PlanBundle) -> PlanBundle:
-    """Apply the cross-field checks the LLM is told about in the prompt.
-
-    Pydantic already enforces type-level constraints; this layer catches
-    the things only a human reviewer would otherwise notice: dangling
-    dependencies, milestone references that point nowhere, slug clashes.
-    Raises ``ValueError`` on any violation so the caller can fall back.
-    """
+def validate_bundle(bundle: PlanBundle, engagement_weeks: int) -> PlanBundle:
+    """Cross-field checks the schema cannot express. Raises ValueError."""
     milestone_names = {m.name for m in bundle.milestones}
     task_ids = {t.id for t in bundle.tasks}
     if len(task_ids) != len(bundle.tasks):
-        raise ValueError("Task ids must be unique within a PlanBundle.")
+        raise ValueError("Task ids must be unique within a plan.")
+    for milestone in bundle.milestones:
+        if milestone.target_week > engagement_weeks:
+            raise ValueError(
+                f"Milestone '{milestone.name}' lands in week {milestone.target_week} "
+                f"of a {engagement_weeks}-week engagement."
+            )
     for task in bundle.tasks:
         if task.target_milestone not in milestone_names:
-            raise ValueError(
-                f"Task '{task.id}' targets unknown milestone '{task.target_milestone}'."
-            )
+            raise ValueError(f"Task '{task.id}' targets unknown milestone '{task.target_milestone}'.")
         for dep in task.depends_on:
             if dep not in task_ids:
-                raise ValueError(
-                    f"Task '{task.id}' depends on unknown task id '{dep}'."
-                )
-            if dep == task.id:
-                raise ValueError(f"Task '{task.id}' depends on itself.")
+                raise ValueError(f"Task '{task.id}' depends on unknown task '{dep}'.")
+    if _has_cycle(bundle):
+        raise ValueError("Task dependencies contain a cycle.")
     return bundle
 
 
-async def run(synthesis: dict) -> PlanBundle:
-    """Generate milestones and tasks for the engagement.
-
-    ``synthesis`` is the output of the Synthesizer Agent. Today that is a
-    dict with ``project_summary`` and ``risks`` keys (see
-    ``app.agents.synthesizer``). Anything additional is passed through to
-    the LLM in the user prompt.
-    """
-    summary = str(synthesis.get("project_summary", ""))
-    risks = synthesis.get("risks", []) or []
-    risks_block = "\n".join(f"- {risk}" for risk in risks) or "- (none surfaced yet)"
-
+async def run(synthesis: SynthesisResult) -> PlanBundle:
+    weeks = synthesis.engagement_weeks or DEFAULT_ENGAGEMENT_WEEKS
     if not llm.LLM_AVAILABLE:
-        _warn_fallback_once()
-        return _fallback_bundle(summary)
+        return fallback_bundle(synthesis.project_summary, weeks)
 
     user_prompt = (
-        "Project synthesis from earlier agents:\n\n"
-        f"Summary:\n{summary or '(not yet provided)'}\n\n"
-        f"Risks:\n{risks_block}\n\n"
+        f"Engagement length: {weeks} weeks"
+        f"{'' if synthesis.engagement_weeks else ' (not stated in the meeting; assumed)'}.\n\n"
+        f"Project synthesis:\n{synthesis.model_dump_json(indent=2)}\n\n"
         "Produce the milestones and tasks now."
     )
-
     try:
-        bundle = await llm.reason(
-            system=SYSTEM_PROMPT,
-            user=user_prompt,
-            schema=PlanBundle,
-            max_tokens=4096,
-        )
-        return _validate_bundle(bundle)
+        bundle = await llm.reason(system=SYSTEM_PROMPT, user=user_prompt, schema=PlanBundle)
+        return validate_bundle(bundle, weeks)
     except Exception:
         logger.exception("Planner LLM call failed or returned an invalid plan; using fallback.")
-        return _fallback_bundle(summary)
+        return fallback_bundle(synthesis.project_summary, weeks)

@@ -1,9 +1,8 @@
 /* AudioWorkletProcessor that downsamples the input stream to 16 kHz mono
  * Int16 PCM and posts ~100 ms frames back to the main thread.
  *
- * The downsampling is a naive accumulator-based decimator (no anti-alias
- * filter). For voice on a clean mic this is acceptable for the Kompass
- * prototype; swap in a polyphase filter when we move beyond Week 21 demo.
+ * Downsampling averages each group of input samples (a box filter), which
+ * is crude anti-aliasing but fine for speech going into Whisper.
  *
  * Per-frame message shape (cloned, not transferred, to keep the hook simple):
  *   { pcm: ArrayBuffer (Int16 LE), level: number in [0, 1] }
@@ -21,22 +20,15 @@ class PCMDownsampler extends AudioWorkletProcessor {
     this.sampleCount = 0;
   }
 
-  process(inputs, outputs) {
+  process(inputs) {
     const input = inputs[0];
     if (!input || input.length === 0 || !input[0]) {
       return true;
     }
     const channel = input[0];
 
-    // Pass-through to output keeps the graph alive in Chrome/Edge (required
-    // when the node is wired to a silent gain → destination).
-    const out = outputs[0] && outputs[0][0];
-    if (out) {
-      const n = Math.min(channel.length, out.length);
-      for (let i = 0; i < n; i++) {
-        out[i] = channel[i];
-      }
-    }
+    // The node is wired to a muted gain -> destination so Chrome/Edge keep
+    // pulling audio through it; the output itself stays silent.
 
     for (let i = 0; i < channel.length; i++) {
       this.sampleAccum += channel[i];
