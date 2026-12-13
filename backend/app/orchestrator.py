@@ -1,250 +1,225 @@
-"""Orchestrator coordinating the Kompass agent pipeline."""
+"""Orchestrator: live clarification rounds, then the post-meeting pipeline.
+
+Live phase
+    Transcript deltas are consumed continuously. Clarifier rounds run as a
+    background task, so a slow LLM call never stalls transcription. At most
+    one round runs at a time; a round is due after enough new words or after
+    the debounce interval, whichever comes first.
+
+Post-meeting phase
+    synthesis -> (communicator || planner) -> matcher -> status.
+    The communicator and planner only depend on the synthesis, so they run
+    concurrently.
+
+Every agent has its own deterministic fallback, so one failing call
+degrades that artifact instead of killing the run.
+"""
 
 from __future__ import annotations
 
-import base64
+import asyncio
+import logging
 from collections.abc import AsyncIterator
-from datetime import datetime, timezone
 from time import monotonic
-from typing import Union
 
-from app.agents import clarifier, communicator, listener, matcher, planner, status, synthesizer
+from app import documents
+from app.agents import clarifier, communicator, matcher, planner, status, synthesizer
 from app.dedup import QuestionDedup
-from app.models import AgentEvent, ListenerContext, TranscriptDelta
+from app.models import AgentEvent, ListenerContext, TeamMember, TranscriptDelta
 
-CLARIFY_DEBOUNCE_SECONDS: float = 18.0
-CLARIFY_TOKEN_THRESHOLD: int = 400
+logger = logging.getLogger(__name__)
 
-TranscriptSource = Union[str, AsyncIterator[TranscriptDelta]]
+CLARIFY_DEBOUNCE_SECONDS: float = 20.0
+CLARIFY_WORD_THRESHOLD: int = 150
+CLARIFY_WINDOW_WORDS: int = clarifier.WINDOW_WORDS
 
-
-def _make_event(
-    source: str,
-    message: str,
-    event: str = "update",
-    data: dict | None = None,
-) -> AgentEvent:
-    return AgentEvent(
-        event=event,
-        source=source,
-        message=message,
-        timestamp=datetime.now(timezone.utc),
-        data=data,
-    )
+TranscriptSource = str | AsyncIterator[TranscriptDelta]
 
 
-async def _as_delta_stream(source: TranscriptSource) -> AsyncIterator[TranscriptDelta]:
+def _event(source: str, message: str, event: str = "update", data: dict | None = None) -> AgentEvent:
+    return AgentEvent(event=event, source=source, message=message, data=data)
+
+
+async def _as_deltas(source: TranscriptSource) -> AsyncIterator[TranscriptDelta]:
     if isinstance(source, str):
-        yield TranscriptDelta(text=source or "(empty transcript)", source="unknown")
+        if source.strip():
+            yield TranscriptDelta(text=source.strip(), source="unknown")
         return
     async for delta in source:
         yield delta
 
 
-def _approx_tokens(text: str) -> int:
-    return len(text.split())
+class _ClarifyLoop:
+    """Runs clarifier rounds in the background and tracks what was asked."""
 
+    def __init__(self, meeting_id: str, ctx: ListenerContext, emit: asyncio.Queue) -> None:
+        self.meeting_id = meeting_id
+        self.ctx = ctx
+        self.emit = emit
+        self.dedup = QuestionDedup()
+        self.rounds = 0
+        self.words_at_last_round = 0
+        self.last_round_at = monotonic()
+        self.task: asyncio.Task[None] | None = None
 
-def _listener_dict(ctx: ListenerContext | dict) -> dict:
-    if isinstance(ctx, dict):
-        return ctx
-    return ctx.model_dump()
+    @property
+    def new_words(self) -> int:
+        return self.ctx.word_count - self.words_at_last_round
 
-
-async def _run_clarifier_round(
-    listener_context: dict,
-    dedup: QuestionDedup,
-) -> AsyncIterator[AgentEvent]:
-    yield _make_event("listener", "Listener summarised rolling transcript.")
-
-    items = await clarifier.run(listener_context)
-    emitted = 0
-    for item in items:
-        if not await dedup.is_novel(item.question):
-            continue
-        yield AgentEvent(
-            event="clarification",
-            source="clarifier",
-            message=item.question,
-            timestamp=datetime.now(timezone.utc),
-            data={
-                "priority": item.priority,
-                "question": item.question,
-                "rationale": item.rationale,
-            },
+    def due(self) -> bool:
+        if self.task is not None and not self.task.done():
+            return False
+        if self.new_words <= 0:
+            return False
+        return (
+            self.new_words >= CLARIFY_WORD_THRESHOLD
+            or monotonic() - self.last_round_at >= CLARIFY_DEBOUNCE_SECONDS
         )
-        emitted += 1
-    yield _make_event(
-        "clarifier",
-        f"Clarifier round emitted {emitted} new questions ({len(items) - emitted} deduped).",
+
+    def start_round(self) -> None:
+        self.words_at_last_round = self.ctx.word_count
+        self.last_round_at = monotonic()
+        self.task = asyncio.create_task(self._round(self.ctx.recent_text(CLARIFY_WINDOW_WORDS)))
+
+    async def finish(self) -> None:
+        """Wait for a running round, then run a final one if text is unseen."""
+        if self.task is not None:
+            await self.task
+        if self.new_words > 0 or self.rounds == 0:
+            self.start_round()
+            await self.task  # type: ignore[misc]
+
+    async def _round(self, recent_text: str) -> None:
+        try:
+            doc = await documents.context_for(self.meeting_id, self.ctx.document_context, recent_text)
+            items = await clarifier.run(
+                {
+                    "recent_text": recent_text,
+                    "word_count": self.ctx.word_count,
+                    "document_context": doc,
+                    "asked_questions": self.dedup.questions,
+                }
+            )
+            emitted = 0
+            for item in items:
+                if not self.dedup.is_novel(item.question):
+                    continue
+                await self.emit.put(
+                    _event(
+                        "clarifier",
+                        item.question,
+                        event="clarification",
+                        data=item.model_dump(),
+                    )
+                )
+                emitted += 1
+            self.rounds += 1
+            await self.emit.put(
+                _event(
+                    "clarifier",
+                    f"Clarifier round {self.rounds}: {emitted} new question(s) "
+                    f"({len(items) - emitted} duplicate).",
+                )
+            )
+        except Exception:
+            logger.exception("Clarifier round failed for meeting %s", self.meeting_id)
+            await self.emit.put(_event("clarifier", "Clarifier round failed; will retry."))
+
+
+async def _post_meeting(
+    meeting_id: str,
+    ctx: ListenerContext,
+    team: list[TeamMember],
+    emit: asyncio.Queue,
+) -> None:
+    transcript = ctx.full_text
+    doc = await documents.context_for(meeting_id, ctx.document_context, transcript[-6000:])
+
+    await emit.put(_event("orchestrator", "Generating project synthesis…"))
+    synthesis = await synthesizer.run(transcript, doc)
+    await emit.put(_event("synthesizer", "Project synthesis complete.", "synthesis", synthesis.model_dump()))
+
+    await emit.put(_event("orchestrator", "Drafting communications and building the plan…"))
+    drafts, plan = await asyncio.gather(communicator.run(synthesis), planner.run(synthesis))
+    await emit.put(
+        _event(
+            "communicator",
+            "Client follow-up email drafted.",
+            "draft_email",
+            communicator.to_event_payload(drafts, meeting_id),
+        )
     )
+    await emit.put(
+        _event("communicator", "Internal brief drafted.", "draft_brief", {"text": drafts.internal_brief})
+    )
+    await emit.put(_event("planner", "Plan and milestones generated.", "plan", plan.model_dump()))
 
+    await emit.put(_event("orchestrator", "Assigning tasks…"))
+    assignments = await matcher.run(plan, team)
+    await emit.put(_event("matcher", "Tasks assigned.", "assignments", assignments))
 
-def _parse_email_subject_body(email_text: str) -> tuple[str, str]:
-    lines = email_text.strip().splitlines()
-    subject = "Follow-up"
-    body_lines = lines
-    if lines and lines[0].lower().startswith("subject:"):
-        subject = lines[0].split(":", 1)[1].strip()
-        body_lines = lines[1:]
-    body = "\n".join(body_lines).strip()
-    return subject, body
+    await emit.put(_event("orchestrator", "Writing status update…"))
+    status_payload = await status.run(
+        {
+            "synthesis": synthesis.model_dump(),
+            "plan": plan.model_dump(),
+            "assignments": assignments["assignments"],
+        }
+    )
+    await emit.put(_event("status", "Status update drafted.", "status", status_payload))
 
 
 async def stream_run(
     meeting_id: str,
     transcript_source: TranscriptSource,
     document_context: str | None = None,
+    team: list[TeamMember] | None = None,
 ) -> AsyncIterator[AgentEvent]:
-    yield _make_event("orchestrator", f"Starting run for meeting '{meeting_id}'.")
+    """Run a meeting end to end, yielding events as they happen."""
+    emit: asyncio.Queue[AgentEvent | None] = asyncio.Queue()
+    ctx = ListenerContext(document_context=document_context)
+    loop = _ClarifyLoop(meeting_id, ctx, emit)
 
-    dedup = QuestionDedup()
-    buffer_parts: list[str] = []
-    tokens_since_last_clarify = 0
-    last_clarify_at = monotonic()
-    rounds = 0
-    is_streaming = not isinstance(transcript_source, str)
-    rolling_ctx = ListenerContext()
-    if document_context:
-        rolling_ctx.document_context = document_context
+    async def pump() -> None:
+        try:
+            await emit.put(_event("orchestrator", f"Starting run for meeting '{meeting_id}'."))
+            async for delta in _as_deltas(transcript_source):
+                ctx.add(delta)
+                if loop.due():
+                    loop.start_round()
+            await loop.finish()
 
-    async for delta in _as_delta_stream(transcript_source):
-        if is_streaming:
-            from app.models import SegmentRecord
+            if ctx.word_count == 0:
+                await emit.put(_event("orchestrator", "No transcript captured; skipping drafts and plan."))
+            else:
+                await _post_meeting(meeting_id, ctx, team or [], emit)
 
-            rolling_ctx.segments.append(
-                SegmentRecord(
-                    speaker=delta.source,
-                    text=delta.text,
-                    start=delta.start_seconds,
-                    end=delta.end_seconds,
+            await emit.put(
+                _event(
+                    "orchestrator",
+                    f"Run complete ({loop.rounds} clarifier round(s), {len(loop.dedup)} unique questions).",
+                    "done",
+                    {"meeting_id": meeting_id},
                 )
             )
-            rolling_ctx.full_text += f"\n[{delta.source}] {delta.text}"
-            rolling_ctx.word_count = len(rolling_ctx.full_text.split())
-            rolling_ctx.token_estimate = rolling_ctx.word_count * 4 // 3
-            if delta.source not in rolling_ctx.speakers:
-                rolling_ctx.speakers.append(delta.source)
+        except Exception:
+            logger.exception("Orchestrator failed for meeting %s", meeting_id)
+            await emit.put(
+                _event(
+                    "orchestrator",
+                    "Run failed; check the backend logs. Partial results may be missing.",
+                    "error",
+                )
+            )
+        finally:
+            if loop.task is not None and not loop.task.done():
+                loop.task.cancel()
+            await emit.put(None)
 
-        buffer_parts.append(delta.text)
-        tokens_since_last_clarify += _approx_tokens(delta.text)
-        elapsed = monotonic() - last_clarify_at
-
-        if is_streaming and (
-            tokens_since_last_clarify >= CLARIFY_TOKEN_THRESHOLD
-            or elapsed >= CLARIFY_DEBOUNCE_SECONDS
-        ):
-            if is_streaming:
-                ctx_dict = _listener_dict(rolling_ctx)
-            else:
-                ctx_dict = await listener.run(" ".join(buffer_parts), meeting_id=meeting_id)
-            async for event in _run_clarifier_round(ctx_dict, dedup):
-                yield event
-            rounds += 1
-            tokens_since_last_clarify = 0
-            last_clarify_at = monotonic()
-
-    if rounds == 0 or tokens_since_last_clarify > 0:
-        transcript_so_far = " ".join(buffer_parts) or "(no transcript captured)"
-        if is_streaming:
-            ctx_dict = _listener_dict(rolling_ctx)
-        else:
-            ctx_dict = await listener.run(transcript_so_far, meeting_id=meeting_id)
-        async for event in _run_clarifier_round(ctx_dict, dedup):
-            yield event
-        rounds += 1
-
-    transcript_final = " ".join(buffer_parts) or "(no transcript captured)"
-    if is_streaming:
-        listener_context = _listener_dict(rolling_ctx)
-        if not listener_context.get("full_text"):
-            listener_context["full_text"] = transcript_final
-    else:
-        listener_context = await listener.run(transcript_final, meeting_id=meeting_id)
-
-    yield _make_event("orchestrator", "Generating project synthesis…")
-    synthesis = await synthesizer.run(listener_context)
-    yield _make_event(
-        "synthesizer",
-        "Project synthesis complete.",
-        event="synthesis",
-        data=synthesis if isinstance(synthesis, dict) else {"raw": str(synthesis)},
-    )
-
-    yield _make_event("orchestrator", "Drafting client email and internal brief…")
-    communications = await communicator.run(synthesis, meeting_id=meeting_id)
-    email_text = communications.get("client_followup_email", "")
-    subject, body = _parse_email_subject_body(email_text)
-    if communications.get("email_subject"):
-        subject = str(communications["email_subject"])
-    if communications.get("email_body"):
-        body = str(communications["email_body"])
-    yield _make_event(
-        "communicator",
-        "Client follow-up email drafted.",
-        event="draft_email",
-        data={
-            "subject": subject,
-            "body": body,
-            "eml_filename": communications.get("eml_filename", "client_followup.eml"),
-            "eml_base64": communications.get("eml_base64", ""),
-        },
-    )
-    yield _make_event(
-        "communicator",
-        "Internal brief drafted.",
-        event="draft_brief",
-        data={"text": communications.get("internal_brief", "")},
-    )
-
-    yield _make_event("orchestrator", "Building plan and milestones…")
-    plan = await planner.run(synthesis)
-    if hasattr(plan, "model_dump"):
-        plan_payload = plan.model_dump()
-    else:
-        plan_payload = plan
-    yield _make_event(
-        "planner",
-        "Plan and milestones generated.",
-        event="plan",
-        data=plan_payload,
-    )
-
-    yield _make_event("orchestrator", "Assigning tasks to team roles…")
-    assignments = await matcher.run(plan_payload)
-    yield _make_event(
-        "matcher",
-        "Tasks assigned to team roles.",
-        event="assignments",
-        data=assignments,
-    )
-
-    yield _make_event("orchestrator", "Writing weekly status update…")
-    weekly_status = await status.run(
-        {
-            "synthesis": synthesis,
-            "communications": communications,
-            "plan": plan_payload,
-            "assignments": assignments,
-        }
-    )
-    status_data = weekly_status.get("weekly_status", {})
-    docx_hex = weekly_status.get("docx_bytes", "")
-    docx_b64 = base64.b64encode(bytes.fromhex(docx_hex)).decode("ascii") if docx_hex else ""
-    if isinstance(status_data, dict):
-        status_payload = {**status_data, "docx_base64": docx_b64}
-    else:
-        status_payload = {"headline": str(status_data), "docx_base64": docx_b64}
-    yield _make_event(
-        "status",
-        "Weekly status update drafted.",
-        event="status",
-        data=status_payload,
-    )
-
-    yield _make_event(
-        "orchestrator",
-        f"Run complete ({rounds} clarifier round(s), {len(dedup)} unique questions).",
-        event="done",
-        data={"meeting_id": meeting_id},
-    )
+    pump_task = asyncio.create_task(pump())
+    try:
+        while (item := await emit.get()) is not None:
+            yield item
+    finally:
+        if not pump_task.done():
+            pump_task.cancel()

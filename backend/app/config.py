@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+from functools import lru_cache
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    """Runtime configuration loaded from the environment.
+    """Runtime configuration loaded from the environment / ``backend/.env``.
 
-    All keys are optional so the scaffold remains runnable in CI and on
-    developer machines without secrets. Agents that need a key check for
-    its presence and fall back to stub behaviour when it is missing.
+    Every key is optional so the app stays runnable in CI and on machines
+    without secrets. Agents check ``llm.LLM_AVAILABLE`` and fall back to
+    deterministic stubs when no Anthropic key is configured.
     """
 
     model_config = SettingsConfigDict(
@@ -19,23 +21,29 @@ class Settings(BaseSettings):
 
     anthropic_api_key: str | None = None
 
+    # Reasoning tier (clarifier, synthesis, drafts, plan) and cheap tier.
+    reasoning_model: str = "claude-sonnet-5-5"
+    cheap_model: str = "claude-haiku-5-5"
+    # Server-side refusal fallback for the reasoning tier (beta). Turn off if
+    # your account or platform does not support it.
+    llm_refusal_fallbacks: bool = True
+
     qdrant_host: str = "localhost"
     qdrant_port: int = 6333
+    # Bumped when the embedding function changes: old vectors are incompatible.
+    qdrant_collection: str = "kompass_docs_v2"
 
-    reasoning_model: str = "claude-sonnet-4-6"
-    cheap_model: str = "claude-haiku-4-5-20251001"
+    # Local transcription. "base" is fast on CPU; "small" is noticeably more
+    # accurate if the machine can keep up.
+    whisper_model: str = "base"
+    whisper_device: str = "cpu"
+    whisper_compute_type: str = "int8"
+
+    # Comma-separated list of allowed browser origins (regex alternatives
+    # are built from it). Defaults cover the Vite dev server.
+    cors_origin_regex: str = r"http://(localhost|127\.0\.0\.1)(:\d+)?"
 
 
-_settings: Settings | None = None
-
-
+@lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    """Return a cached Settings instance.
-
-    Cached so that tests can monkeypatch environment variables via a fresh
-    Settings() call without paying repeated env parsing costs in prod.
-    """
-    global _settings
-    if _settings is None:
-        _settings = Settings()
-    return _settings
+    return Settings()

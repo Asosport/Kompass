@@ -19,17 +19,24 @@ def test_demo_wav_produces_transcript_events() -> None:
 
 async def _run_demo_pipeline_test() -> None:
     if not DEMO_WAV.is_file():
-        pytest.skip("demo_speech.wav missing — run scripts/make_demo_wav.ps1")
+        pytest.skip("demo_speech.wav missing — see scripts/make_demo_wav.ps1")
+
+    try:
+        from app.transcription import preload_model
+
+        preload_model()
+    except Exception as exc:
+        pytest.skip(f"Whisper model unavailable: {exc}")
 
     meeting_id = "test-whisper-pipeline"
     hub = get_hub(meeting_id)
     queue = hub.attach_subscriber()
-    await hub.start_orchestrator()
+    hub.start()
 
     pcm = wav_file_to_pcm16_mono_16k(DEMO_WAV)
     for chunk in pcm16_to_frames(pcm):
         await hub.push_pcm("consultant", chunk)
-    await hub.end_pcm_stream()
+    await hub.end_audio()
 
     events: list[str] = []
     transcripts: list[str] = []

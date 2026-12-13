@@ -5,140 +5,107 @@ from collections.abc import AsyncIterator
 
 import pytest
 
-from app import llm, orchestrator
-from app.agents import clarifier
-from app.dedup import QuestionDedup
+from app import orchestrator
+from app.agents import clarifier, matcher
 from app.models import AgentEvent, ClarificationItem, TranscriptDelta
+
+SAMPLE = "The client wants a revenue dashboard but success metrics are still vague. " * 8
 
 
 def _collect(stream: AsyncIterator[AgentEvent]) -> list[AgentEvent]:
-    async def _run() -> list[AgentEvent]:
-        return [event async for event in stream]
+    async def run() -> list[AgentEvent]:
+        return [e async for e in stream]
 
-    return asyncio.run(_run())
-
-
-def _make_item(question: str, *, priority: str = "medium") -> ClarificationItem:
-    return ClarificationItem(
-        priority=priority,  # type: ignore[arg-type]
-        question=question,
-        rationale="Verifies the orchestrator dedup path independently of LLM behaviour.",
-    )
+    return asyncio.run(run())
 
 
-def test_string_input_still_emits_a_single_clarifier_round(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(llm, "LLM_AVAILABLE", False)
-    monkeypatch.setattr(clarifier, "_FALLBACK_WARNING_EMITTED", True)
-
-    events = _collect(
-        orchestrator.stream_run(
-            meeting_id="kickoff-001",
-            transcript_source="Client wants a dashboard but the metrics are vague.",
-        )
-    )
-
-    clarification_events = [e for e in events if e.event == "clarification"]
-    assert clarification_events, "Expected at least one clarification event."
-    sources = [e.source for e in events]
-    assert sources[0] == "orchestrator"
-    assert sources[-1] == "orchestrator"
+def _item(q: str) -> ClarificationItem:
+    return ClarificationItem(priority="medium", question=q, rationale="Covers the dedup path in tests.")
 
 
-def test_streaming_deltas_trigger_multiple_rounds_with_dedup(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(llm, "LLM_AVAILABLE", False)
-    monkeypatch.setattr(orchestrator, "CLARIFY_TOKEN_THRESHOLD", 5)
+def test_pasted_transcript_runs_full_pipeline() -> None:
+    events = _collect(orchestrator.stream_run("m1", SAMPLE))
+    kinds = [e.event for e in events]
+    expected = {"clarification", "synthesis", "draft_email", "draft_brief", "plan", "assignments", "status"}
+    assert expected <= set(kinds)
+    assert kinds[-1] == "done"
+    assert kinds.index("synthesis") < kinds.index("plan") < kinds.index("assignments") < kinds.index("status")
+
+
+def test_empty_transcript_skips_drafts_but_finishes() -> None:
+    events = _collect(orchestrator.stream_run("m-empty", ""))
+    kinds = {e.event for e in events}
+    assert "plan" not in kinds
+    assert events[-1].event == "done"
+
+
+def test_streaming_rounds_dedup_and_see_asked_questions(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(orchestrator, "CLARIFY_WORD_THRESHOLD", 5)
     monkeypatch.setattr(orchestrator, "CLARIFY_DEBOUNCE_SECONDS", 9999.0)
+    contexts: list[dict] = []
 
-    call_counter = {"n": 0}
-
-    async def fake_clarifier_run(_listener_context: dict) -> list[ClarificationItem]:
-        call_counter["n"] += 1
-        n = call_counter["n"]
-        # Round 1: question A and B. Round 2+: same A (must be deduped) plus a fresh one.
-        if n == 1:
-            return [
-                _make_item("What is the exact success metric for the dashboard?"),
-                _make_item("Who signs off the weekly status update?"),
-            ]
+    async def fake_clarifier(ctx: dict) -> list[ClarificationItem]:
+        contexts.append(ctx)
+        n = len(contexts)
         return [
-            _make_item("What is the exact success metric for the dashboard?"),
-            _make_item(f"Which stakeholder owns risk decision number {n}?"),
+            _item("What is the exact success metric for the dashboard?"),
+            _item(f"Which stakeholder owns the data feed number {n} for finance?"),
         ]
 
-    monkeypatch.setattr(clarifier, "run", fake_clarifier_run)
+    monkeypatch.setattr(clarifier, "run", fake_clarifier)
 
     async def deltas() -> AsyncIterator[TranscriptDelta]:
         for chunk in [
             "Client wants the dashboard live by Friday",
-            "Budget questions remain open",
-            "Stakeholder list still missing",
-            "Acceptance criteria not yet defined",
+            "Budget questions remain open for now",
+            "Stakeholder list is still missing today",
         ]:
-            yield TranscriptDelta(text=chunk, source="consultant")
+            yield TranscriptDelta(text=chunk, source="client")
+            await asyncio.sleep(0.01)  # let the background round finish
 
-    events = _collect(
-        orchestrator.stream_run(meeting_id="m1", transcript_source=deltas())
-    )
+    events = _collect(orchestrator.stream_run("m2", deltas()))
+    questions = [e.message for e in events if e.event == "clarification"]
 
-    clarifications = [e for e in events if e.event == "clarification"]
-    messages = [e.message for e in clarifications]
-
-    assert call_counter["n"] >= 2, "Token threshold should have triggered multiple rounds."
-    assert len(messages) == len(set(messages)), "Dedup must prevent duplicate questions."
-    assert any("success metric" in m for m in messages)
+    assert len(contexts) >= 2
+    assert len(questions) == len(set(questions))
+    assert sum("success metric" in q for q in questions) == 1
+    assert "What is the exact success metric for the dashboard?" in contexts[-1]["asked_questions"]
 
 
-def test_dedup_with_jaccard_treats_paraphrase_as_duplicate() -> None:
-    dedup = QuestionDedup(jaccard_threshold=0.5)
+def test_slow_clarifier_does_not_block_transcript(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(orchestrator, "CLARIFY_WORD_THRESHOLD", 1)
+    consumed: list[int] = []
+    release = asyncio.Event()
+    calls = 0
 
-    async def _run() -> tuple[bool, bool, bool]:
-        a = await dedup.is_novel("What is the success metric for the dashboard?")
-        b = await dedup.is_novel("What is the success metric for the dashboard?")
-        c = await dedup.is_novel("Who signs off on weekly status emails?")
-        return a, b, c
+    async def slow_clarifier(_: dict) -> list[ClarificationItem]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            await release.wait()
+        return []
 
-    a, b, c = asyncio.run(_run())
-    assert a is True
-    assert b is False
-    assert c is True
+    monkeypatch.setattr(clarifier, "run", slow_clarifier)
 
+    async def deltas() -> AsyncIterator[TranscriptDelta]:
+        for i in range(20):
+            consumed.append(i)
+            yield TranscriptDelta(text=f"word number {i}", source="consultant")
+            await asyncio.sleep(0)
+        # Every delta was pulled while the first round was still blocked.
+        assert len(consumed) == 20
+        release.set()
 
-def test_empty_string_still_produces_a_terminal_event(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(llm, "LLM_AVAILABLE", False)
-    monkeypatch.setattr(clarifier, "_FALLBACK_WARNING_EMITTED", True)
-
-    events = _collect(
-        orchestrator.stream_run(meeting_id="m-empty", transcript_source="")
-    )
-
-    assert events, "Stream should always emit at least the start and end orchestrator events."
+    events = _collect(orchestrator.stream_run("m3", deltas()))
     assert events[-1].event == "done"
-    assert events[-1].source == "orchestrator"
+    assert calls >= 2  # the blocked round plus a final round over the unseen text
 
 
-def test_string_input_emits_terminal_artifact_events(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(llm, "LLM_AVAILABLE", False)
-    monkeypatch.setattr(clarifier, "_FALLBACK_WARNING_EMITTED", True)
+def test_agent_crash_emits_error_event(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def boom(*_: object, **__: object) -> dict:
+        raise RuntimeError("matcher exploded")
 
-    events = _collect(
-        orchestrator.stream_run(
-            meeting_id="kickoff-001",
-            transcript_source="Client wants a dashboard but the metrics are vague. " * 10,
-        )
-    )
-
-    event_types = {e.event for e in events}
-    assert "synthesis" in event_types
-    assert "draft_email" in event_types
-    assert "plan" in event_types
-    assert "assignments" in event_types
-    assert "status" in event_types
-    assert "done" in event_types
+    monkeypatch.setattr(matcher, "run", boom)
+    events = _collect(orchestrator.stream_run("m4", SAMPLE))
+    assert events[-1].event == "error"
+    assert "plan" in {e.event for e in events}

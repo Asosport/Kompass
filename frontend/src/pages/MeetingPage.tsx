@@ -6,9 +6,24 @@ import LiveTranscript from "../components/LiveTranscript";
 import StructuredEventFeed from "../components/StructuredEventFeed";
 import { useMeetingContext } from "../context/MeetingContext";
 import { useMeetingStream } from "../hooks/useMeetingStream";
+import { apiUrl, meetingUrl } from "../lib/api";
+import type { TeamMember } from "../lib/types";
 
 const SAMPLE_URL = "/sample_meetings/kickoff_transcript.txt";
-const API_BASE = (import.meta.env.VITE_API_BASE || "").replace(/\/$/, "");
+
+/** "Ana Lopez - engagement lead" -> { name, role }, one person per line. */
+function parseTeam(text: string): TeamMember[] {
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const [name, ...rest] = line.split(/\s+[-–:]\s+|,\s*/);
+      return { name: name.trim(), role: rest.join(" ").trim() };
+    })
+    .filter((m) => m.name.length > 0)
+    .slice(0, 30);
+}
 
 export default function MeetingPage() {
   const {
@@ -31,11 +46,14 @@ export default function MeetingPage() {
   const [liveMode, setLiveMode] = useState(false);
   const [backendOk, setBackendOk] = useState<boolean | null>(null);
   const [liveHint, setLiveHint] = useState<string | null>(null);
+  const [teamText, setTeamText] = useState("");
+  const [liveEnding, setLiveEnding] = useState(false);
+  const team = parseTeam(teamText);
 
   useEffect(() => {
     const check = async () => {
       try {
-        const res = await fetch("/health");
+        const res = await fetch(apiUrl("/health"));
         setBackendOk(res.ok);
       } catch {
         setBackendOk(false);
@@ -61,21 +79,19 @@ export default function MeetingPage() {
   const startPasteRun = () => {
     setLiveMode(false);
     setLiveHint(null);
-    start({ transcript });
+    start({ transcript, team });
   };
 
   const stopLiveMeeting = async () => {
-    setLiveHint("Finishing live session…");
-    const stopUrl = API_BASE
-      ? `${API_BASE}/api/meetings/${encodeURIComponent(meetingId)}/live/stop`
-      : `/api/meetings/${encodeURIComponent(meetingId)}/live/stop`;
+    setLiveEnding(true);
+    setLiveHint("Meeting ended. Drafting the follow-up, plan and status update…");
     try {
-      await fetch(stopUrl, { method: "POST" });
+      await fetch(meetingUrl(meetingId, "/live/stop"), { method: "POST" });
     } catch {
-      /* WS close still triggers end_pcm_stream */
+      /* closing the audio socket below also ends the session */
     }
     await audioRef.current?.stop();
-    stop();
+    // Keep the SSE stream open: the drafts arrive on it after audio ends.
   };
 
   const testWhisperPipeline = async () => {
@@ -84,9 +100,7 @@ export default function MeetingPage() {
       return;
     }
     setLiveHint("Injecting demo speech into Whisper pipeline…");
-    const url = API_BASE
-      ? `${API_BASE}/api/meetings/${encodeURIComponent(meetingId)}/live/inject-demo`
-      : `/api/meetings/${encodeURIComponent(meetingId)}/live/inject-demo`;
+    const url = meetingUrl(meetingId, "/live/inject-demo");
     try {
       const res = await fetch(url, { method: "POST" });
       let data: { status?: string; frames?: number; message?: string; detail?: string };
@@ -97,9 +111,7 @@ export default function MeetingPage() {
       }
       if (!res.ok) {
         const detail = data.message ?? data.detail ?? res.statusText;
-        setLiveHint(
-          `Pipeline test HTTP ${res.status}: ${detail}. Restart the backend (uvicorn) to load new routes.`
-        );
+        setLiveHint(`Pipeline test failed (HTTP ${res.status}): ${detail}`);
         return;
       }
       if (data.status === "injected") {
@@ -116,15 +128,14 @@ export default function MeetingPage() {
 
   const startLiveMeeting = async () => {
     setLiveMode(true);
-    setLiveHint("Connecting audio channel…");
+    setLiveEnding(false);
+    setLiveHint("Starting live session. Allow the microphone when prompted.");
     try {
-      setLiveHint("Starting live stream — allow microphone when prompted.");
+      start({ live: true, team });
       await audioRef.current?.prepareConnection();
-      start({ live: true });
-      await new Promise((r) => setTimeout(r, 300));
       await audioRef.current?.startConsultant();
       setLiveHint(
-        "Listening — watch the green meter. First transcript line usually appears within ~10 seconds."
+        "Listening. The first transcript line appears after your first pause (a few seconds)."
       );
     } catch (err) {
       setLiveHint(err instanceof Error ? err.message : "Could not start live meeting.");
@@ -141,7 +152,7 @@ export default function MeetingPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "weekly_status.docx";
+    a.download = `${meetingId}_status.docx`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -189,6 +200,23 @@ export default function MeetingPage() {
             disabled={isStreaming}
           />
 
+          <label className="mt-4 block text-sm font-medium text-slate-700" htmlFor="team">
+            Team (optional, one per line: <span className="font-normal">Name - role</span>)
+          </label>
+          <textarea
+            id="team"
+            className="mt-1 h-20 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+            placeholder={"Ana Lopez - engagement lead\nBo Chen - data analyst"}
+            value={teamText}
+            onChange={(e) => setTeamText(e.target.value)}
+            disabled={isStreaming}
+          />
+          <p className="mt-1 text-xs text-slate-500">
+            {team.length > 0
+              ? `Tasks will be assigned to these ${team.length} people.`
+              : "Without a team, tasks get suggested roles instead of names."}
+          </p>
+
           <label className="mt-4 block text-sm font-medium text-slate-700" htmlFor="transcript">
             Transcript seed text (paste mode only)
           </label>
@@ -225,7 +253,9 @@ export default function MeetingPage() {
             >
               {isStreaming && liveMode ? "Live meeting…" : "Start live meeting"}
             </button>
-            {isStreaming && liveMode ? (
+            {isStreaming && liveMode && liveEnding ? (
+              <span className="self-center text-sm text-slate-600">Drafting outputs…</span>
+            ) : isStreaming && liveMode ? (
               <>
                 <button
                   type="button"
@@ -271,7 +301,7 @@ export default function MeetingPage() {
                   onClick={downloadDocx}
                   className="text-sm font-medium text-emerald-900 underline"
                 >
-                  Download weekly .docx
+                  Download status .docx
                 </button>
               ) : null}
             </div>

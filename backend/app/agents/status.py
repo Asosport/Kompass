@@ -1,85 +1,86 @@
+"""Status Agent: a client-ready status update plus a .docx export.
+
+Right after a kickoff there is no week of activity to report, so the prompt
+forbids inventing progress: accomplishments are only what the snapshot
+evidences (usually just the kickoff itself).
+"""
+
 from __future__ import annotations
 
+import base64
 import io
 import json
-from datetime import date
+import logging
+from datetime import UTC, datetime
 
 from docx import Document
 from docx.shared import Pt
 
 from app import llm
-from app.llm import call_sonnet
+from app.models import StatusUpdate
 
-_SYSTEM = """\
-You are the Status Agent for Kompass, an AI engagement copilot for consulting projects.
+logger = logging.getLogger(__name__)
 
-Given a project snapshot (synthesis, communications, plan, assignments), draft a concise weekly status update.
-Respond with a JSON object — no markdown wrapper, just the JSON — with these keys:
-- headline: string (one sentence, overall status)
-- accomplishments: list of strings (what was completed this week)
-- next_steps: list of strings (planned for next week)
-- risks: list of strings (current risks to delivery)
-- blockers: list of strings (items blocking progress, empty list if none)
+SYSTEM_PROMPT = """You are the Status agent for Kompass, an engagement copilot for consultants.
+
+From a project snapshot (synthesis, plan, assignments), draft a short status update \
+for the client sponsor.
+
+Rules:
+- accomplishments: only things the snapshot shows are actually done. If this \
+snapshot comes straight after a kickoff meeting, the kickoff itself may be the \
+only accomplishment. Never invent progress.
+- next_steps: the first tasks from the plan, in order.
+- risks and blockers: from the synthesis; blockers is empty if nothing blocks work.
 """
 
 
-def _build_docx(status: dict, week_label: str) -> bytes:
+def build_docx(status: StatusUpdate, title: str) -> bytes:
     doc = Document()
-
-    title = doc.add_heading(f"Weekly Status Update — {week_label}", level=1)
-    title.runs[0].font.size = Pt(16)
-
-    doc.add_paragraph(status.get("headline", ""))
-
-    sections = [
-        ("accomplishments", "Accomplishments"),
-        ("next_steps", "Next Steps"),
-        ("risks", "Risks"),
-        ("blockers", "Blockers"),
-    ]
-    for key, heading in sections:
-        doc.add_heading(heading, level=2)
-        items = status.get(key, [])
-        if items:
-            for item in items:
-                doc.add_paragraph(item, style="List Bullet")
-        else:
-            doc.add_paragraph("None.", style="List Bullet")
-
+    heading = doc.add_heading(title, level=1)
+    heading.runs[0].font.size = Pt(16)
+    doc.add_paragraph(status.headline)
+    for heading_text, items in (
+        ("Accomplishments", status.accomplishments),
+        ("Next steps", status.next_steps),
+        ("Risks", status.risks),
+        ("Blockers", status.blockers),
+    ):
+        doc.add_heading(heading_text, level=2)
+        for item in items or ["None."]:
+            doc.add_paragraph(item, style="List Bullet")
     buf = io.BytesIO()
     doc.save(buf)
     return buf.getvalue()
 
 
-async def run(orchestration_snapshot: dict) -> dict:
-    if not llm.LLM_AVAILABLE:
-        status = {
-            "headline": "Kickoff complete; planning in progress.",
-            "accomplishments": ["Held client kickoff meeting"],
-            "next_steps": ["Finalize plan and assignments"],
-            "risks": ["Scope details still being confirmed"],
-            "blockers": [],
-        }
-    else:
-        user_content = f"Project snapshot:\n{json.dumps(orchestration_snapshot, indent=2)}"
-        raw = await call_sonnet(_SYSTEM, user_content, max_tokens=1024)
+def fallback() -> StatusUpdate:
+    return StatusUpdate(
+        headline="Kickoff complete; planning in progress.",
+        accomplishments=["Held the client kickoff meeting"],
+        next_steps=["Confirm success metrics", "Finalise plan and assignments"],
+        risks=["Scope details still being confirmed"],
+        blockers=[],
+    )
+
+
+async def run(snapshot: dict) -> dict:
+    status = fallback()
+    if llm.LLM_AVAILABLE:
         try:
-            status = json.loads(raw)
-        except json.JSONDecodeError:
-            status = {
-                "headline": raw,
-                "accomplishments": [],
-                "next_steps": [],
-                "risks": [],
-                "blockers": [],
-            }
+            status = await llm.reason(
+                system=SYSTEM_PROMPT,
+                user=f"Project snapshot:\n{json.dumps(snapshot, indent=2)}",
+                schema=StatusUpdate,
+                effort="medium",
+            )
+        except Exception:
+            logger.exception("Status LLM call failed; using fallback status.")
 
-    week_label = date.today().strftime("Week of %B %d, %Y")
-    docx_bytes = _build_docx(status, week_label)
-
+    title = datetime.now(UTC).strftime("Status update, week of %d %B %Y")
+    docx = build_docx(status, title)
     return {
-        "weekly_status": status,
-        # hex-encoded so the dict stays JSON-serialisable through the orchestrator
-        "docx_bytes": docx_bytes.hex(),
-        "week_label": week_label,
+        **status.model_dump(),
+        "title": title,
+        "docx_base64": base64.b64encode(docx).decode("ascii"),
     }
