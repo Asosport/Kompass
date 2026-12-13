@@ -8,6 +8,8 @@
 > setup. Active development is paused for now; bugs may still get fixed.
 > See [`CHANGELOG.md`](CHANGELOG.md) for everything that changed.
 
+![Kompass during a meeting: live transcript and prioritized clarifying questions](docs/images/live-meeting.jpg)
+
 > **Browser:** Chrome or Edge required for live audio capture (`getUserMedia` + `getDisplayMedia`).
 > **Demo:** See [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md).
 
@@ -30,6 +32,8 @@ Consultants spend hours on low-leverage admin: writing follow-up emails, status 
 5. **Updates** — Drafts weekly status updates from project activity
 
 The Clarification Agent is the hero feature — real-time meeting intelligence that identifies what you forgot to ask.
+
+![After the meeting: drafted follow-up email, milestones and tasks with owners](docs/images/after-meeting.jpg)
 
 ## Architecture
 
@@ -128,6 +132,9 @@ docker compose cp kompass:/data/kompass-backup.db ./kompass-backup.db
 ```
 
 To restore, stop Kompass and copy the file back to `/data/kompass.db`.
+
+### More settings
+
 - Any variable from `backend/.env.example` can go in `.env`, for example
   `WHISPER_MODEL=small` on a machine with 8+ cores (then rebuild with
   `docker compose build --build-arg WHISPER_MODEL=small`).
@@ -229,12 +236,15 @@ random one per meeting; `/?m=<id>` opens a specific meeting.
 kompass/
 ├── backend/
 │   ├── app/
-│   │   ├── main.py              # FastAPI app (routers, lifespan)
+│   │   ├── main.py              # FastAPI app (routers, lifespan, serves the built UI)
 │   │   ├── routes/              # audio_ws, meetings, documents
 │   │   ├── meeting_hub.py       # Live session: audio in, events out
+│   │   ├── store.py             # SQLite: meetings, events, documents
+│   │   ├── auth.py              # Shared API_TOKEN check
 │   │   ├── llm.py               # Single structured-output LLM layer
+│   │   ├── selftest.py          # python -m app.selftest: checks your Anthropic key
 │   │   ├── documents.py         # Document parsing, chunking, retrieval
-│   │   ├── embeddings.py        # Deterministic local embeddings
+│   │   ├── embeddings.py        # fastembed (semantic), hash fallback
 │   │   ├── dedup.py             # Clarification question dedup
 │   │   ├── sse.py               # SSE encoding
 │   │   ├── agents/
@@ -257,11 +267,14 @@ kompass/
 │   │   └── App.tsx
 │   └── package.json
 ├── data/
-│   └── sample_meetings/         # Sample transcript
+│   └── sample_meetings/         # Sample transcript (synthetic)
+├── deploy/Caddyfile             # HTTPS profile
 ├── docs/
-│   ├── TASK_BACKLOG.md
+│   ├── TASK_BACKLOG.md          # Who built what, week by week
 │   ├── TECH_STACK.md
 │   └── DEMO_SCRIPT.md
+├── Dockerfile
+├── docker-compose.yml
 └── README.md
 ```
 

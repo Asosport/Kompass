@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Fix: an empty `ANTHROPIC_API_KEY=` (as shipped in `.env.example`) counted as a
+  key, so every Claude call failed instead of showing the "no key" banner.
+  Blank values now mean "not set", and pasted keys are trimmed.
+- README screenshots; CONTRIBUTING and issue templates updated for a public repo.
+
 ## 1.0.0 (2026-12-13)
 
 First release you can deploy and hand to a team.
