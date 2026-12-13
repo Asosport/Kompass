@@ -1,113 +1,124 @@
+"""Meeting runs: one background task per meeting, persisted event by event.
+
+A run is started by ``start_run`` and keeps going whether or not a browser
+is watching: closing the tab no longer cancels a pasted-transcript run, and
+a reloaded page can re-attach to a running meeting or replay a finished one
+from the database. Live runs take audio from ``/ws/audio/{id}``.
+"""
+
 from __future__ import annotations
 
 import asyncio
 import logging
 from collections.abc import AsyncIterator
-from typing import TYPE_CHECKING
 
-from app.models import AgentEvent, TranscriptDelta
+from app import store
+from app.models import AgentEvent, TeamMember, TranscriptDelta
 from app.orchestrator import stream_run
 from app.transcription import stream_transcribe
 
-if TYPE_CHECKING:
-    pass
-
 logger = logging.getLogger(__name__)
 
-_hubs: dict[str, MeetingHub] = {}
+FINISHED_RUN_TTL_SECONDS = 120.0
+MAX_QUEUED_FRAMES = 3000  # ~5 minutes of 100 ms frames
+
+_END = ("__end__", b"")
+_runs: dict[str, MeetingRun] = {}
 
 
-class MeetingHub:
-    """Per-meeting coordinator: audio in, orchestrator events out."""
+class MeetingAlreadyExistsError(Exception):
+    """The meeting id has already been used for a run."""
 
-    def __init__(self, meeting_id: str) -> None:
+
+class MeetingRun:
+    def __init__(
+        self,
+        meeting_id: str,
+        mode: str,
+        transcript: str = "",
+        team: list[TeamMember] | None = None,
+    ) -> None:
         self.meeting_id = meeting_id
-        self._pcm_queue: asyncio.Queue[tuple[str, bytes]] = asyncio.Queue()
-        self._event_queues: list[asyncio.Queue[AgentEvent | None]] = []
-        self._orchestrator_task: asyncio.Task[None] | None = None
-        self._document_context: str | None = None
-        self._pcm_frame_count = 0
-        self._lock = asyncio.Lock()
+        self.mode = mode  # "live" | "transcript"
+        self.transcript = transcript
+        self.team = team or []
+        self.document_context: str | None = None
+        self.history: list[AgentEvent] = []
+        self.finished = False
+        self._subscribers: list[asyncio.Queue[AgentEvent | None]] = []
+        self._pcm_queue: asyncio.Queue[tuple[str, bytes]] = asyncio.Queue(MAX_QUEUED_FRAMES)
+        self._audio_ended = False
+        self._frames = 0
+        self._task: asyncio.Task[None] | None = None
 
-    def set_document_context(self, text: str) -> None:
-        self._document_context = text
+    # --- events -----------------------------------------------------------
 
-    @property
-    def document_context(self) -> str | None:
-        return self._document_context
+    async def emit(self, event: AgentEvent, *, persist: bool = True) -> None:
+        if persist:
+            self.history.append(event)
+            try:
+                await store.append_event(self.meeting_id, len(self.history), event)
+            except Exception:
+                logger.exception("Could not persist event for %s", self.meeting_id)
+        for q in list(self._subscribers):
+            q.put_nowait(event)
+
+    def attach(self) -> tuple[list[AgentEvent], asyncio.Queue[AgentEvent | None]]:
+        """Snapshot of past events plus a queue of future ones, with no gap.
+
+        No ``await`` between the copy and the registration, so no event can
+        land in neither.
+        """
+        queue: asyncio.Queue[AgentEvent | None] = asyncio.Queue()
+        if self.finished:
+            queue.put_nowait(None)
+        else:
+            self._subscribers.append(queue)
+        return list(self.history), queue
+
+    def detach(self, queue: asyncio.Queue[AgentEvent | None]) -> None:
+        if queue in self._subscribers:
+            self._subscribers.remove(queue)
+
+    # --- audio ------------------------------------------------------------
 
     async def push_pcm(self, source: str, pcm: bytes) -> None:
-        self._pcm_frame_count += 1
-        await self._pcm_queue.put((source, pcm))
-        if self._pcm_frame_count % 40 == 0:
-            await self._broadcast(
+        if self.mode != "live" or self._audio_ended or self.finished:
+            return
+        try:
+            self._pcm_queue.put_nowait((source, pcm))
+        except asyncio.QueueFull:
+            logger.warning("Audio backlog full for %s; dropping a frame.", self.meeting_id)
+            return
+        self._frames += 1
+        if self._frames % 50 == 0:
+            await self.emit(
                 AgentEvent(
                     event="update",
                     source="audio",
-                    message=f"Backend received {self._pcm_frame_count} audio frames.",
-                    data={"pcm_frames": self._pcm_frame_count},
-                )
+                    message=f"Backend received {self._frames} audio frames.",
+                    data={"pcm_frames": self._frames},
+                ),
+                persist=False,
             )
 
-    def attach_subscriber(self) -> asyncio.Queue[AgentEvent | None]:
-        """Register an SSE listener before starting the orchestrator (avoids lost events)."""
-        queue: asyncio.Queue[AgentEvent | None] = asyncio.Queue()
-        self._event_queues.append(queue)
-        return queue
+    async def end_audio(self) -> None:
+        """No more audio will arrive; the pipeline finishes and drafts outputs."""
+        if self._audio_ended:
+            return
+        self._audio_ended = True
+        await self._pcm_queue.put(_END)
 
-    def detach_subscriber(self, queue: asyncio.Queue[AgentEvent | None]) -> None:
-        if queue in self._event_queues:
-            self._event_queues.remove(queue)
-
-    async def subscribe_events(self) -> AsyncIterator[AgentEvent]:
-        queue = self.attach_subscriber()
-        try:
-            while True:
-                event = await queue.get()
-                if event is None:
-                    break
-                yield event
-        finally:
-            self.detach_subscriber(queue)
-
-    async def _broadcast(self, event: AgentEvent) -> None:
-        for q in list(self._event_queues):
-            await q.put(event)
-
-    async def _signal_done(self) -> None:
-        for q in list(self._event_queues):
-            await q.put(None)
-
-    async def start_orchestrator(self) -> None:
-        async with self._lock:
-            if self._orchestrator_task is not None and not self._orchestrator_task.done():
-                return
-            self._orchestrator_task = asyncio.create_task(self._run_orchestrator())
-
-    async def end_pcm_stream(self) -> None:
-        """Signal that no more audio will arrive."""
-        await self._pcm_queue.put(("__end__", b""))
-
-    async def _pcm_chunk_iterator(self) -> AsyncIterator[tuple[str, bytes]]:
+    async def _frames_iter(self) -> AsyncIterator[tuple[str, bytes]]:
         while True:
-            source, pcm = await self._pcm_queue.get()
-            if source == "__end__":
-                break
-            yield source, pcm
+            item = await self._pcm_queue.get()
+            if item == _END:
+                return
+            yield item
 
-    async def _delta_iterator(self) -> AsyncIterator[TranscriptDelta]:
-        async for source, text, start, end in self._segment_iterator():
-            yield TranscriptDelta(
-                text=text,
-                source=source,  # type: ignore[arg-type]
-                start_seconds=start,
-                end_seconds=end,
-            )
-
-    async def _segment_iterator(self) -> AsyncIterator[tuple[str, str, float, float]]:
-        async for seg in stream_transcribe(self._pcm_chunk_iterator()):
-            yield seg.speaker, seg.text, seg.start_seconds, seg.end_seconds
-            await self._broadcast(
+    async def _live_deltas(self) -> AsyncIterator[TranscriptDelta]:
+        async for seg in stream_transcribe(self._frames_iter()):
+            await self.emit(
                 AgentEvent(
                     event="transcript",
                     source="transcription",
@@ -120,50 +131,125 @@ class MeetingHub:
                     },
                 )
             )
-
-    async def _run_orchestrator(self) -> None:
-        await self._broadcast(
-            AgentEvent(
-                event="update",
-                source="orchestrator",
-                message="Live run started — speak into the mic (first transcript in ~2 seconds).",
+            yield TranscriptDelta(
+                text=seg.text,
+                source=seg.speaker,  # type: ignore[arg-type]
+                start_seconds=seg.start_seconds,
+                end_seconds=seg.end_seconds,
             )
-        )
+
+    # --- lifecycle --------------------------------------------------------
+
+    def start(self) -> None:
+        if self._task is None:
+            self._task = asyncio.create_task(self._run())
+
+    async def _run(self) -> None:
+        terminal = False
         try:
+            if self.mode == "live":
+                source: str | AsyncIterator[TranscriptDelta] = self._live_deltas()
+                started = AgentEvent(event="update", source="orchestrator", message="Live run started.")
+                await self.emit(started)
+            else:
+                source = self.transcript
+                if self.transcript.strip():
+                    await self.emit(
+                        AgentEvent(
+                            event="transcript",
+                            source="paste",
+                            message="Pasted transcript.",
+                            data={"speaker": "unknown", "text": self.transcript, "start": 0, "end": 0},
+                        )
+                    )
             async for event in stream_run(
                 meeting_id=self.meeting_id,
-                transcript_source=self._delta_iterator(),
-                document_context=self._document_context,
+                transcript_source=source,
+                document_context=self.document_context,
+                team=self.team,
             ):
-                await self._broadcast(event)
+                terminal = terminal or event.event in ("done", "error")
+                await self.emit(event)
+        except asyncio.CancelledError:
+            await store.set_status(self.meeting_id, "interrupted")
+            raise
         except Exception:
-            logger.exception("Orchestrator failed for meeting %s", self.meeting_id)
-            await self._broadcast(
-                AgentEvent(
-                    event="update",
-                    source="orchestrator",
-                    message="Orchestrator encountered an error.",
-                )
-            )
+            logger.exception("Run failed for meeting %s", self.meeting_id)
+            if not terminal:
+                await self.emit(AgentEvent(event="error", source="orchestrator", message="Run failed."))
         finally:
-            await self._signal_done()
+            self.finished = True
+            for q in list(self._subscribers):
+                q.put_nowait(None)
+            self._subscribers.clear()
+            asyncio.get_running_loop().call_later(FINISHED_RUN_TTL_SECONDS, _drop_run, self.meeting_id, self)
 
-    async def end_live_session(self) -> None:
-        """Stop accepting audio and let the orchestrator finish the pipeline."""
-        await self.end_pcm_stream()
-
-    async def finish(self) -> None:
-        """Force-cancel a live session (hard stop)."""
-        if self._orchestrator_task and not self._orchestrator_task.done():
-            self._orchestrator_task.cancel()
+    async def cancel(self) -> None:
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
             try:
-                await self._orchestrator_task
+                await self._task
             except asyncio.CancelledError:
                 pass
-        await self._signal_done()
 
 
-def get_hub(meeting_id: str) -> MeetingHub:
-    if meeting_id not in _hubs:
-        _hubs[meeting_id] = MeetingHub(meeting_id)
-    return _hubs[meeting_id]
+def _drop_run(meeting_id: str, run: MeetingRun) -> None:
+    if _runs.get(meeting_id) is run:
+        del _runs[meeting_id]
+
+
+def forget(meeting_id: str) -> None:
+    """Drop a finished run from memory (after its meeting is deleted)."""
+    run = _runs.get(meeting_id)
+    if run is not None and run.finished:
+        del _runs[meeting_id]
+
+
+def get_run(meeting_id: str) -> MeetingRun | None:
+    """The run for ``meeting_id`` if it is in memory (running or just finished)."""
+    return _runs.get(meeting_id)
+
+
+async def wait_for_run(meeting_id: str, wait_seconds: float = 5.0) -> MeetingRun | None:
+    """Wait briefly for a run to appear (the audio socket can beat the start call)."""
+    deadline = asyncio.get_running_loop().time() + wait_seconds
+    while True:
+        run = _runs.get(meeting_id)
+        if run is not None or asyncio.get_running_loop().time() >= deadline:
+            return run
+        await asyncio.sleep(0.05)
+
+
+async def start_run(
+    meeting_id: str,
+    mode: str,
+    transcript: str = "",
+    team: list[TeamMember] | None = None,
+) -> MeetingRun:
+    """Start a run, or return the one already running for this id.
+
+    Raises ``MeetingAlreadyExistsError`` if the id was used by an earlier run.
+    """
+    existing = _runs.get(meeting_id)
+    if existing is not None and not existing.finished:
+        return existing
+    if existing is not None or await store.get_meeting(meeting_id) is not None:
+        raise MeetingAlreadyExistsError(meeting_id)
+    if meeting_id in _runs:  # another request won the race during the await
+        return _runs[meeting_id]
+
+    run = MeetingRun(meeting_id, mode, transcript, team)
+    _runs[meeting_id] = run
+    try:
+        run.document_context = await store.document_text(meeting_id)
+        await store.create_meeting(meeting_id, mode, [m.model_dump() for m in run.team])
+    except Exception:
+        del _runs[meeting_id]
+        raise
+    run.start()
+    return run
+
+
+async def shutdown() -> None:
+    for run in list(_runs.values()):
+        await run.cancel()
