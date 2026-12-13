@@ -1,90 +1,60 @@
-"""Question deduplication for the streaming Clarifier loop.
+"""Question deduplication across streaming Clarifier rounds.
 
-The orchestrator runs the Clarifier on a rolling window of transcript
-text. Each pass tends to surface a few questions that overlap with what
-the previous pass already pushed to the UI. We dedupe at the boundary so
-the panel stays stable as the meeting progresses.
-
-Uses local hash embeddings (see ``app.embeddings``) — no OpenAI key required.
-Falls back to token-set Jaccard if embedding comparison is inconclusive.
+Each round re-reads the recent transcript and tends to resurface questions
+the panel already shows. A question counts as a duplicate when its
+embedding cosine or its token-set Jaccard overlap with any earlier question
+crosses the threshold.
 """
 
 from __future__ import annotations
 
-import logging
-
-from app.embeddings import embed_text_async
-
-logger = logging.getLogger(__name__)
-
-
-def _normalize(text: str) -> str:
-    return " ".join(text.lower().split())
+from app.embeddings import cosine, embed_text, tokenize
 
 
 def _jaccard(a: set[str], b: set[str]) -> float:
-    if not a and not b:
-        return 1.0
     union = a | b
     if not union:
-        return 0.0
+        return 1.0
     return len(a & b) / len(union)
 
 
-def _cosine(a: list[float], b: list[float]) -> float:
-    dot = 0.0
-    na = 0.0
-    nb = 0.0
-    for x, y in zip(a, b, strict=True):
-        dot += x * y
-        na += x * x
-        nb += y * y
-    if na == 0.0 or nb == 0.0:
-        return 0.0
-    return dot / ((na**0.5) * (nb**0.5))
-
-
 class QuestionDedup:
-    """Tracks already-emitted clarification questions across orchestrator passes."""
-
     def __init__(
         self,
-        embedding_threshold: float = 0.85,
-        jaccard_threshold: float = 0.7,
-        max_history: int = 64,
+        embedding_threshold: float = 0.8,
+        jaccard_threshold: float = 0.6,
+        max_history: int = 128,
     ) -> None:
         self.embedding_threshold = embedding_threshold
         self.jaccard_threshold = jaccard_threshold
         self.max_history = max_history
+        self._questions: list[str] = []
         self._embeddings: list[list[float]] = []
         self._token_sets: list[set[str]] = []
 
-    async def is_novel(self, question: str) -> bool:
-        normalized = _normalize(question)
-        if not normalized:
+    def is_novel(self, question: str) -> bool:
+        """Return True and remember ``question`` if it is not a near-duplicate."""
+        tokens = set(tokenize(question))
+        if not tokens:
             return False
-
-        emb = await embed_text_async(question)
-
-        for existing in self._embeddings:
-            if _cosine(emb, existing) >= self.embedding_threshold:
+        emb = embed_text(question)
+        for existing_emb, existing_tokens in zip(self._embeddings, self._token_sets, strict=True):
+            if cosine(emb, existing_emb) >= self.embedding_threshold:
                 return False
-
-        new_tokens = set(normalized.split())
-        for existing in self._token_sets:
-            if _jaccard(new_tokens, existing) >= self.jaccard_threshold:
+            if _jaccard(tokens, existing_tokens) >= self.jaccard_threshold:
                 return False
-
-        self._remember(normalized, embedding=emb)
+        self._questions.append(question)
+        self._embeddings.append(emb)
+        self._token_sets.append(tokens)
+        if len(self._questions) > self.max_history:
+            self._questions.pop(0)
+            self._embeddings.pop(0)
+            self._token_sets.pop(0)
         return True
 
-    def _remember(self, normalized: str, *, embedding: list[float]) -> None:
-        self._token_sets.append(set(normalized.split()))
-        if len(self._token_sets) > self.max_history:
-            self._token_sets.pop(0)
-        self._embeddings.append(embedding)
-        if len(self._embeddings) > self.max_history:
-            self._embeddings.pop(0)
+    @property
+    def questions(self) -> list[str]:
+        return list(self._questions)
 
     def __len__(self) -> int:
-        return len(self._token_sets)
+        return len(self._questions)

@@ -28,22 +28,17 @@ The Clarification Agent is the hero feature — real-time meeting intelligence t
 ## Architecture
 
 ```
-React Frontend (Tailwind + shadcn/ui)
-        │
-        │ SSE (streaming)
-        ▼
-FastAPI Backend
-  ├── Listener Agent ─── transcript + document extraction
-  ├── Clarification Agent ─── prioritized questions (hero feature)
-  ├── Synthesizer Agent ─── project understanding
-  ├── Communicator Agent ─── email + brief drafts
-  ├── Planner Agent ─── tasks + milestones
-  ├── Team Matcher Agent ─── task assignment
-  └── Status Agent ─── weekly updates
-        │
-   ┌────┴────┐
-   │ Qdrant  │  Claude (Sonnet + Haiku) — local embeddings, no OpenAI key
-   └─────────┘
+React frontend (Vite + Tailwind)
+   │  mic / tab audio ── AudioWorklet ── WebSocket /ws/audio/{id} ──┐
+   │  agent events  ◄────────────── SSE /api/meetings/{id}/stream ──┤
+   ▼                                                                 ▼
+FastAPI backend
+  ├── Transcription ─── faster-whisper, chunks cut at speech pauses
+  ├── Orchestrator
+  │     live:  clarifier rounds in the background (never block transcription)
+  │     after: synthesizer -> (communicator || planner) -> matcher -> status
+  ├── Documents ─── PDF/DOCX/text -> chunks -> Qdrant (per-meeting filter)
+  └── LLM layer ─── Claude structured outputs (Sonnet 5.5 + Haiku 5.5)
 ```
 
 ## Tech Stack
@@ -51,14 +46,15 @@ FastAPI Backend
 | Layer | Choice |
 |---|---|
 | Backend | Python, FastAPI |
-| LLM (reasoning) | Claude Sonnet 4.5 |
-| LLM (cheap tasks) | Claude Haiku |
-| Transcription | faster-whisper (chunked local streaming) |
+| LLM (reasoning) | Claude Sonnet 5.5 (structured outputs) |
+| LLM (cheap tasks) | Claude Haiku 5.5 |
+| Transcription | faster-whisper, local, pause-aligned chunks |
 | Orchestration | Custom async orchestrator + Pydantic |
-| Vector DB | Qdrant (Docker) |
-| Document parsing | unstructured.io |
-| Frontend | React, Tailwind, shadcn/ui |
-| Real-time | Server-Sent Events |
+| Vector DB | Qdrant (Docker), in-memory fallback |
+| Embeddings | Local feature hashing (no API key, lexical only) |
+| Document parsing | pypdf, python-docx |
+| Frontend | React, Tailwind |
+| Real-time | WebSocket (audio in), Server-Sent Events (events out) |
 | Output formats | python-docx, .eml drafts |
 
 ## Getting Started
@@ -75,7 +71,7 @@ FastAPI Backend
 cd backend
 python -m venv venv
 .\venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 
 # From repo root:
 docker compose up -d
@@ -100,12 +96,19 @@ Copy the example file and fill in your keys:
 Copy-Item backend\.env.example backend\.env
 ```
 
-Required variables (see [`backend/.env.example`](backend/.env.example)):
+Variables (see [`backend/.env.example`](backend/.env.example) for every option):
 
 ```env
-ANTHROPIC_API_KEY=sk-ant-...
-QDRANT_HOST=localhost
+ANTHROPIC_API_KEY=sk-ant-...   # without it, every agent returns stub output
+QDRANT_HOST=localhost          # optional: falls back to an in-memory store
 QDRANT_PORT=6333
+```
+
+### Tests and lint
+
+```bash
+cd backend && ruff check . && pytest
+cd frontend && npx tsc --noEmit
 ```
 
 Optional frontend (see [`frontend/.env.example`](frontend/.env.example)):
@@ -119,11 +122,15 @@ VITE_WS_URL=ws://localhost:8000/ws/audio
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/health` | Health check |
-| GET | `/api/meetings/{id}/stream` | Unified SSE (`?transcript=` or `?live=1`) |
-| GET | `/api/meetings/{id}/clarifications/stream` | Legacy alias |
-| POST | `/api/meetings/{id}/documents` | Upload PDF/DOCX for context |
-| WS | `/ws/audio/{id}` | Framed 16 kHz PCM from browser |
+| GET | `/health` | Health check (also reports whether an LLM key is set) |
+| POST | `/api/meetings/{id}/stream` | SSE run. Body: `{transcript, live, team}` |
+| WS | `/ws/audio/{id}` | Framed 16 kHz PCM from the browser (live mode) |
+| POST | `/api/meetings/{id}/live/stop` | End live audio; drafts are generated and streamed |
+| POST | `/api/meetings/{id}/live/inject-demo` | Feed the bundled demo WAV through the live pipeline |
+| GET | `/api/live/health` | Whisper model + demo audio check |
+| POST | `/api/meetings/{id}/documents` | Upload PDF, DOCX or text for context (20 MB max) |
+
+Meeting ids are 1-64 characters of `[A-Za-z0-9_-]`; the frontend generates a random one per session.
 
 ## Project Structure
 
@@ -131,23 +138,27 @@ VITE_WS_URL=ws://localhost:8000/ws/audio
 kompass/
 ├── backend/
 │   ├── app/
-│   │   ├── main.py              # FastAPI app (routers)
+│   │   ├── main.py              # FastAPI app (routers, lifespan)
 │   │   ├── routes/              # audio_ws, meetings, documents
-│   │   ├── meeting_hub.py       # Live meeting coordinator
+│   │   ├── meeting_hub.py       # Live session: audio in, events out
+│   │   ├── llm.py               # Single structured-output LLM layer
+│   │   ├── documents.py         # Document parsing, chunking, retrieval
+│   │   ├── embeddings.py        # Deterministic local embeddings
+│   │   ├── dedup.py             # Clarification question dedup
 │   │   ├── sse.py               # SSE encoding
 │   │   ├── agents/
-│   │   │   ├── listener.py      # Transcript extraction
-│   │   │   ├── clarifier.py     # Clarification generation
+│   │   │   ├── clarifier.py     # Live clarification questions
 │   │   │   ├── synthesizer.py   # Project understanding
 │   │   │   ├── communicator.py  # Email + brief drafts
 │   │   │   ├── planner.py       # Task + milestone generation
-│   │   │   ├── matcher.py       # Team task assignment
-│   │   │   └── status.py        # Weekly update generation
+│   │   │   ├── matcher.py       # Task assignment (roster or roles)
+│   │   │   └── status.py        # Status update + .docx
 │   │   ├── orchestrator.py      # Agent coordination
-│   │   ├── transcription.py     # Whisper / Azure Speech
-│   │   └── vectorstore.py       # Qdrant operations
+│   │   ├── transcription.py     # faster-whisper with pause-aligned chunks
+│   │   └── vectorstore.py       # Qdrant / in-memory store
+│   ├── tests/
 │   ├── requirements.txt
-│   └── .env
+│   └── requirements-dev.txt
 ├── frontend/
 │   ├── src/
 │   │   ├── components/
@@ -155,15 +166,20 @@ kompass/
 │   │   └── App.tsx
 │   └── package.json
 ├── data/
-│   └── sample_meetings/         # Test audio files
+│   └── sample_meetings/         # Sample transcript
 ├── docs/
-│   ├── PROJECT_BRIEF.md
-│   ├── WEEK_PLAN.md
 │   ├── TASK_BACKLOG.md
 │   ├── TECH_STACK.md
 │   └── DEMO_SCRIPT.md
 └── README.md
 ```
+
+## Known limits
+
+- **No persistence and no auth.** Meetings live in memory and vanish on restart; anyone who can reach the API can use it. Both need deciding before real client use.
+- **Local Whisper `base` on CPU** is fine for demos, weak for real meetings (accents, crosstalk). A streaming speech-to-text service would be the upgrade.
+- **Embeddings are lexical**, not semantic: good for dedup and keyword retrieval, not paraphrase matching.
+- **Speakers are channels, not people:** `consultant` is your mic, `client` is the shared meeting window. In-room meetings on one mic are all `consultant`.
 
 ## Contributing
 

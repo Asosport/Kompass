@@ -1,6 +1,5 @@
 import { useState } from "react";
-
-const API_BASE = import.meta.env.VITE_API_BASE ?? "";
+import { meetingUrl } from "../lib/api";
 
 type DocumentUploadProps = {
   meetingId: string;
@@ -18,12 +17,10 @@ export default function DocumentUpload({ meetingId, onUploaded }: DocumentUpload
     try {
       const form = new FormData();
       form.append("file", file);
-      const res = await fetch(
-        `${API_BASE}/api/meetings/${encodeURIComponent(meetingId)}/documents`,
-        { method: "POST", body: form }
-      );
+      const res = await fetch(meetingUrl(meetingId, "/documents"), { method: "POST", body: form });
       if (!res.ok) {
-        throw new Error(`Upload failed (${res.status})`);
+        const body = (await res.json().catch(() => ({}))) as { detail?: string };
+        throw new Error(body.detail ?? `Upload failed (${res.status})`);
       }
       const data = (await res.json()) as { chars_ingested: number };
       setStatus(`Ingested ${data.chars_ingested} characters from ${file.name}.`);
@@ -38,10 +35,10 @@ export default function DocumentUpload({ meetingId, onUploaded }: DocumentUpload
   return (
     <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
       <h2 className="text-sm font-semibold text-slate-900">Meeting documents</h2>
-      <p className="mt-1 text-xs text-slate-600">Upload a PDF or DOCX for context (optional).</p>
+      <p className="mt-1 text-xs text-slate-600">Upload a PDF, Word (.docx), or text file for context (optional).</p>
       <input
         type="file"
-        accept=".pdf,.docx,.doc,.txt,.md"
+        accept=".pdf,.docx,.txt,.md,.csv"
         disabled={busy}
         className="mt-3 block w-full text-xs text-slate-600"
         onChange={(e) => void onFile(e.target.files?.[0] ?? null)}

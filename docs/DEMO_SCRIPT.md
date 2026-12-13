@@ -23,7 +23,7 @@ Open http://localhost:5173
 
 ## Demo A — Sample transcript (fastest)
 
-1. Meeting ID: `kickoff-001`
+1. Meeting ID: leave the generated one (any `[A-Za-z0-9_-]` id works)
 2. Click **Load sample transcript**
 3. (Optional) Upload a PDF under **Meeting documents**
 4. Click **Run transcript**
