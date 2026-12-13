@@ -1,0 +1,12 @@
+**/node_modules
+**/dist
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+**/venv
+**/.venv
+**/.env
+backend/data/kompass.db*
+.git
+.github
+docs
