@@ -24,9 +24,7 @@ def parse_frame(frame: bytes) -> tuple[str, bytes]:
     expected_len = HEADER_SIZE + sample_count * 2
 
     if len(frame) < expected_len:
-        raise AudioFrameError(
-            f"Frame truncated: expected {expected_len} bytes, got {len(frame)}"
-        )
+        raise AudioFrameError(f"Frame truncated: expected {expected_len} bytes, got {len(frame)}")
 
     source = SOURCE_LABELS.get(source_label)
     if source is None:

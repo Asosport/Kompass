@@ -1,5 +1,8 @@
 # Tech Stack — Open Decisions
 
+> **Status, December 2026.** This file is the original decision log and is kept for history. What the code does today: local faster-whisper with pause-aligned chunks (not the Whisper API), browser audio over a framed WebSocket, Claude Sonnet 5.5 / Haiku 5.5 through structured outputs, local hash embeddings, pypdf + python-docx for documents. See the README for the current stack.
+
+
 This document tracks the three tech-stack choices that are **deliberately unlocked** for the Kompass pre-implementation phase. Each section lists pros, cons, switching cost, the current default for prototyping, and the trigger that should force a decision.
 
 The goal is not to decide upfront — it is to make the trade-off explicit so we can revisit each one with evidence rather than assumption.

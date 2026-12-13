@@ -7,6 +7,7 @@ import {
   type ReactNode
 } from "react";
 import type { MeetingStreamState } from "../hooks/useMeetingStream";
+import { newMeetingId } from "../lib/api";
 
 const initialState: MeetingStreamState = {
   events: [],
@@ -36,7 +37,7 @@ type MeetingContextValue = MeetingStreamState & {
 const MeetingContext = createContext<MeetingContextValue | null>(null);
 
 export function MeetingProvider({ children }: { children: ReactNode }) {
-  const [meetingId, setMeetingId] = useState("kickoff-001");
+  const [meetingId, setMeetingId] = useState(newMeetingId);
   const [stream, setStream] = useState<MeetingStreamState>(initialState);
 
   const mergeStreamState = useCallback(

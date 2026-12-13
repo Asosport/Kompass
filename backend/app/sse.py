@@ -17,11 +17,4 @@ def encode_sse(event: AgentEvent) -> str:
     return f"event: {event.event}\ndata: {json.dumps(payload)}\n\n"
 
 
-def encode_done(meeting_id: str, message: str = "Stream finished.") -> str:
-    payload = {
-        "source": "orchestrator",
-        "message": message,
-        "timestamp": "",
-        "data": {"meeting_id": meeting_id},
-    }
-    return f"event: done\ndata: {json.dumps(payload)}\n\n"
+KEEPALIVE = ": keepalive\n\n"

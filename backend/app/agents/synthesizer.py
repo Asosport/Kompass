@@ -1,53 +1,48 @@
+"""Synthesizer Agent: structured project understanding from the full meeting."""
+
 from __future__ import annotations
 
-import json
+import logging
 
 from app import llm
-from app.llm import call_sonnet
+from app.models import SynthesisResult
 
-_SYSTEM = """\
-You are the Synthesizer Agent for Kompass, an AI engagement copilot for consulting projects.
+logger = logging.getLogger(__name__)
 
-Given a meeting transcript and optional document context, extract structured project understanding.
-Respond with a JSON object — no markdown, no explanation, just the JSON — with these keys:
-- project_summary: string, 2-3 sentences
-- objectives: list of strings
-- risks: list of strings
-- stakeholders: list of strings (names or roles)
-- open_questions: list of strings (gaps still unresolved after the meeting)
+SYSTEM_PROMPT = """You are the Synthesizer for Kompass, an engagement copilot for consultants.
+
+From a meeting transcript (speech-recognised, so expect errors) and optional \
+document excerpts, extract what the consulting team needs to know about the engagement.
+
+Rules:
+- Only state what the transcript or documents support. Unknown is a valid answer: \
+put it in open_questions instead of guessing.
+- Stakeholders are people or roles actually mentioned.
+- engagement_weeks: the engagement length in weeks if stated or clearly implied, else null.
 """
 
 
-def _fallback(listener_context: dict) -> dict:
-    preview = (listener_context.get("full_text") or "")[:200]
-    return {
-        "project_summary": f"Engagement discussed in kickoff: {preview or 'details pending'}.",
-        "objectives": ["Deliver agreed scope on time"],
-        "risks": ["Requirements still partially undefined"],
-        "stakeholders": ["Client sponsor", "Delivery lead"],
-        "open_questions": ["Success metrics need confirmation"],
-    }
+def fallback(transcript: str) -> SynthesisResult:
+    preview = " ".join(transcript.split()[:40])
+    return SynthesisResult(
+        project_summary=f"Engagement discussed in the meeting: {preview or 'details pending'}.",
+        objectives=["Deliver the agreed scope on time"],
+        risks=["Requirements still partially undefined"],
+        stakeholders=["Client sponsor", "Delivery lead"],
+        open_questions=["Success metrics need confirmation"],
+        engagement_weeks=None,
+    )
 
 
-async def run(listener_context: dict) -> dict:
-    transcript = listener_context.get("full_text") or listener_context.get("transcript_preview", "")
-    doc_context = listener_context.get("document_context") or ""
+async def run(transcript: str, document_context: str | None = None) -> SynthesisResult:
+    if not llm.LLM_AVAILABLE or not transcript.strip():
+        return fallback(transcript)
 
-    if not llm.LLM_AVAILABLE:
-        return _fallback(listener_context)
-
-    user_parts = [f"Transcript:\n{transcript}"]
-    if doc_context:
-        user_parts.append(f"Document context:\n{doc_context}")
-
-    raw = await call_sonnet(_SYSTEM, "\n\n".join(user_parts), max_tokens=1024)
+    user = f"Transcript:\n---\n{transcript}\n---"
+    if document_context:
+        user += f"\n\nDocument excerpts:\n---\n{document_context}\n---"
     try:
-        return json.loads(raw)
-    except json.JSONDecodeError:
-        return {
-            "project_summary": raw,
-            "objectives": [],
-            "risks": [],
-            "stakeholders": [],
-            "open_questions": [],
-        }
+        return await llm.reason(system=SYSTEM_PROMPT, user=user, schema=SynthesisResult)
+    except Exception:
+        logger.exception("Synthesizer LLM call failed; using fallback synthesis.")
+        return fallback(transcript)

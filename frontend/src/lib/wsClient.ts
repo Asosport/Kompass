@@ -1,8 +1,8 @@
 /**
  * Audio WebSocket client for Kompass.
  *
- * Wire format committed for the `/ws/audio/{meeting_id}` endpoint that the
- * backend agent will implement against. Every frame on the socket is a
+ * Wire format for the `/ws/audio/{meeting_id}` endpoint (parsed by
+ * backend/app/audio_frame.py). Every frame on the socket is a
  * single binary message laid out as:
  *
  *   offset  type     field
@@ -114,7 +114,9 @@ export class AudioWsClient {
     view.setUint8(0, sourceLabel);
     view.setUint32(1, seq, false);
     view.setUint32(5, pcm.length, false);
-    new Int16Array(buf, HEADER_SIZE).set(pcm);
+    // The 9-byte header leaves the samples at an odd offset, where an
+    // Int16Array view is illegal; copy the raw (little-endian) bytes instead.
+    new Uint8Array(buf, HEADER_SIZE).set(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength));
     this.ws.send(buf);
     this.framesSent += 1;
     this.emitStats();

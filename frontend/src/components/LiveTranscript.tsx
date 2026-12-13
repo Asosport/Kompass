@@ -15,7 +15,7 @@ export default function LiveTranscript({
     <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
       <h2 className="text-lg font-semibold text-slate-900">Live transcript</h2>
       <p className="mt-1 text-sm text-slate-600">
-        Segments appear here ~2 seconds after you speak (Whisper on CPU).
+        Lines appear shortly after each pause in speech (Whisper on CPU).
       </p>
 
       {isStreaming ? (
@@ -27,7 +27,7 @@ export default function LiveTranscript({
           {backendPcmFrames === 0 ? (
             <span className="text-amber-700">
               {" "}
-              — if this stays 0 while the meter moves, audio is not reaching the server.
+              (if this stays 0 while the meter moves, audio is not reaching the server)
             </span>
           ) : null}
         </p>
@@ -37,7 +37,7 @@ export default function LiveTranscript({
         {lines.length === 0 ? (
           <p className="text-sm text-slate-500">
             {isStreaming
-              ? "Waiting for first transcription… keep speaking for 10+ seconds."
+              ? "Waiting for the first transcription. Lines appear after each pause in speech."
               : "Waiting for audio transcription…"}
           </p>
         ) : (

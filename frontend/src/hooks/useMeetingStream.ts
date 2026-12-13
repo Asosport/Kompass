@@ -1,9 +1,8 @@
 import { useCallback, useRef } from "react";
 import { useMeetingContext } from "../context/MeetingContext";
+import { meetingUrl } from "../lib/api";
 import { consumeSseResponse } from "../lib/sseClient";
-
-/** Prefer same-origin proxy. Only use VITE_API_BASE if explicitly set to a non-empty URL. */
-const API_BASE = (import.meta.env.VITE_API_BASE || "").replace(/\/$/, "");
+import type { TeamMember } from "../lib/types";
 
 export type StreamEvent = {
   event: string;
@@ -36,7 +35,7 @@ export type MeetingStreamState = {
   draftEmail: { subject: string; body: string; eml_filename: string; eml_base64: string } | null;
   draftBrief: string | null;
   plan: Record<string, unknown> | null;
-  assignments: { assignments: Array<Record<string, unknown>> } | null;
+  assignments: { mode: "team" | "roles"; assignments: Array<Record<string, unknown>> } | null;
   status: Record<string, unknown> | null;
   backendPcmFrames: number;
   isStreaming: boolean;
@@ -102,10 +101,13 @@ function applyEvent(prev: MeetingStreamState, raw: StreamEvent): MeetingStreamSt
     next.plan = data;
   }
   if (raw.event === "assignments") {
-    next.assignments = data as { assignments: Array<Record<string, unknown>> };
+    next.assignments = data as MeetingStreamState["assignments"];
   }
   if (raw.event === "status") {
     next.status = data;
+  }
+  if (raw.event === "error") {
+    next.error = raw.message || "The run failed on the server.";
   }
   if (raw.event === "done") {
     next.isDone = true;
@@ -151,14 +153,12 @@ export function useMeetingStream() {
   }, [mergeStreamState]);
 
   const start = useCallback(
-    (options: { transcript?: string; live?: boolean }) => {
+    (options: { transcript?: string; live?: boolean; team?: TeamMember[] }) => {
       stop();
       resetStream();
       mergeStreamState({ isStreaming: true, isDone: false, error: null });
 
-      const streamUrl = API_BASE
-        ? `${API_BASE}/api/meetings/${encodeURIComponent(meetingId)}/stream`
-        : `/api/meetings/${encodeURIComponent(meetingId)}/stream`;
+      const streamUrl = meetingUrl(meetingId, "/stream");
 
       const controller = new AbortController();
       abortRef.current = controller;
@@ -170,10 +170,16 @@ export function useMeetingStream() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               transcript: options.transcript ?? "",
-              live: Boolean(options.live)
+              live: Boolean(options.live),
+              team: options.team ?? []
             }),
             signal: controller.signal
           });
+
+          if (!response.ok) {
+            const detail = await response.text().catch(() => response.statusText);
+            throw new Error(`Backend rejected the run (${response.status}): ${detail}`);
+          }
 
           await consumeSseResponse(
             response,
@@ -182,7 +188,7 @@ export function useMeetingStream() {
           );
 
           mergeStreamState((prev) =>
-            prev.isDone ? prev : { ...prev, isStreaming: false, isDone: true, error: null }
+            prev.isDone ? prev : { ...prev, isStreaming: false, isDone: !prev.error }
           );
         } catch (err) {
           if (controller.signal.aborted) {
@@ -194,7 +200,7 @@ export function useMeetingStream() {
             isDone: prev.isDone,
             error:
               message === "Failed to fetch"
-                ? "Cannot reach the backend. Start uvicorn on port 8000 and restart npm run dev (Vite proxy)."
+                ? "Cannot reach the backend. Start uvicorn on port 8000, then reload this page."
                 : message
           }));
         }
