@@ -2,6 +2,12 @@
 
 **AI Engagement Copilot for Consulting Projects**
 
+> **Status: complete (v1.0.0).** Kompass started as a 4-week prototype and
+> has since been fully reworked into a finished, deployable 1.0: working live
+> transcription, saved meetings, access control, and a one-command Docker
+> setup. Active development is paused for now; bugs may still get fixed.
+> See [`CHANGELOG.md`](CHANGELOG.md) for everything that changed.
+
 > **Browser:** Chrome or Edge required for live audio capture (`getUserMedia` + `getDisplayMedia`).
 > **Demo:** See [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md).
 
