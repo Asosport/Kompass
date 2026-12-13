@@ -3,6 +3,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -39,6 +40,16 @@ class Settings(BaseSettings):
     # Shared access token. When set, every /api route and the audio socket
     # require it. Leave unset only for local development.
     api_token: str | None = None
+
+    @field_validator("anthropic_api_key", "api_token", mode="before")
+    @classmethod
+    def _blank_is_unset(cls, value: object) -> object:
+        # `.env.example` ships `ANTHROPIC_API_KEY=` and `API_TOKEN=`: an empty
+        # value means "not set", and stray spaces from a paste are not part of a key.
+        if isinstance(value, str):
+            value = value.strip()
+            return value or None
+        return value
 
     # "auto" uses fastembed (semantic, local ONNX model) when it is installed
     # and loads, otherwise the dependency-free hashing embedder. Force with
