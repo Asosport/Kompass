@@ -102,7 +102,7 @@ class _ClarifyLoop:
             )
             emitted = 0
             for item in items:
-                if not self.dedup.is_novel(item.question):
+                if not await asyncio.to_thread(self.dedup.is_novel, item.question):
                     continue
                 await self.emit.put(
                     _event(

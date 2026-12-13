@@ -1,4 +1,4 @@
-import type { TranscriptLine } from "../hooks/useMeetingStream";
+import type { TranscriptLine } from "../lib/meetingState";
 
 type LiveTranscriptProps = {
   lines: TranscriptLine[];

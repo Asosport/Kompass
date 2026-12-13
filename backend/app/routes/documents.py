@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
 
-from app import documents, meeting_hub
+from app import documents, meeting_hub, store
 from app.routes.ids import check_meeting_id
 
 router = APIRouter(prefix="/api/meetings", tags=["documents"])
@@ -25,8 +25,14 @@ async def upload_document(meeting_id: str, file: Annotated[UploadFile, File()]) 
         raise HTTPException(status_code=422, detail=f"Could not read '{filename}'.") from exc
     if not text:
         raise HTTPException(status_code=422, detail=f"No text found in '{filename}'.")
-    meeting_hub.set_document(meeting_id, text)
-    hub = meeting_hub.existing_hub(meeting_id)
-    if hub is not None and not hub.finished:
-        hub.document_context = meeting_hub.get_document(meeting_id)
+    await store.add_document(meeting_id, filename, text)
+    run = meeting_hub.get_run(meeting_id)
+    if run is not None and not run.finished:
+        run.document_context = await store.document_text(meeting_id)
     return {"meeting_id": meeting_id, "filename": filename, "chars_ingested": len(text)}
+
+
+@router.get("/{meeting_id}/documents")
+async def list_documents(meeting_id: str) -> list[dict]:
+    check_meeting_id(meeting_id)
+    return [{"filename": d["filename"], "chars": len(d["text"])} for d in await store.documents(meeting_id)]
