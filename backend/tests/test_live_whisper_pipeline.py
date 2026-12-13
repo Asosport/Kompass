@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from app.audio_util import pcm16_to_frames, wav_file_to_pcm16_mono_16k
-from app.meeting_hub import get_hub
+from app.meeting_hub import start_run
 
 DEMO_WAV = Path(__file__).resolve().parent.parent / "data" / "sample_audio" / "demo_speech.wav"
 
@@ -29,14 +29,13 @@ async def _run_demo_pipeline_test() -> None:
         pytest.skip(f"Whisper model unavailable: {exc}")
 
     meeting_id = "test-whisper-pipeline"
-    hub = get_hub(meeting_id)
-    queue = hub.attach_subscriber()
-    hub.start()
+    run = await start_run(meeting_id, "live")
+    _history, queue = run.attach()
 
     pcm = wav_file_to_pcm16_mono_16k(DEMO_WAV)
     for chunk in pcm16_to_frames(pcm):
-        await hub.push_pcm("consultant", chunk)
-    await hub.end_audio()
+        await run.push_pcm("consultant", chunk)
+    await run.end_audio()
 
     events: list[str] = []
     transcripts: list[str] = []
@@ -51,7 +50,7 @@ async def _run_demo_pipeline_test() -> None:
         if event.event == "transcript" and event.data:
             transcripts.append(str(event.data.get("text", "")))
 
-    hub.detach_subscriber(queue)
+    run.detach(queue)
 
     assert "transcript" in events, f"got events: {set(events)}"
     assert any(len(t) > 3 for t in transcripts), f"transcripts: {transcripts}"

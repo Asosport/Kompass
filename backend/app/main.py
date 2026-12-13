@@ -8,7 +8,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app import llm
+from app import embeddings, llm, meeting_hub, store
+from app.auth import TokenAuthMiddleware
 from app.config import get_settings
 from app.routes import audio_ws, documents, meetings
 
@@ -17,8 +18,12 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    settings = get_settings()
+    await asyncio.to_thread(store.init_db)
     if not llm.LLM_AVAILABLE:
         logger.warning("ANTHROPIC_API_KEY is not set: every agent returns stub output.")
+    if not settings.api_token:
+        logger.warning("API_TOKEN is not set: the API is open to anyone who can reach it.")
 
     async def preload() -> None:
         from app.transcription import preload_model
@@ -27,14 +32,19 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             await asyncio.to_thread(preload_model)
         except Exception:
             logger.exception("Whisper preload failed; live transcription will not work.")
+        await asyncio.to_thread(embeddings.active_backend)
 
-    task = asyncio.create_task(preload())
+    task = asyncio.create_task(preload()) if settings.preload_models else None
     yield
-    task.cancel()
+    if task is not None:
+        task.cancel()
+    await meeting_hub.shutdown()
 
 
-app = FastAPI(title="Kompass API", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="Kompass API", version="0.4.0", lifespan=lifespan)
 
+# Order matters: CORS must wrap auth so 401s still carry CORS headers.
+app.add_middleware(TokenAuthMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origin_regex=get_settings().cors_origin_regex,
@@ -50,4 +60,9 @@ app.include_router(audio_ws.router)
 
 @app.get("/health")
 async def health() -> dict:
-    return {"status": "ok", "llm": llm.LLM_AVAILABLE}
+    return {
+        "status": "ok",
+        "llm": llm.LLM_AVAILABLE,
+        "auth_required": bool(get_settings().api_token),
+        "embeddings": embeddings.backend_name(),
+    }

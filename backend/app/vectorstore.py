@@ -12,8 +12,9 @@ import logging
 import uuid
 from typing import Any, Protocol
 
+from app import embeddings
 from app.config import get_settings
-from app.embeddings import EMBEDDING_DIM, cosine
+from app.embeddings import cosine
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +71,7 @@ class QdrantVectorStore:
         if not await self._client.collection_exists(self._collection):
             await self._client.create_collection(
                 collection_name=self._collection,
-                vectors_config=VectorParams(size=EMBEDDING_DIM, distance=Distance.COSINE),
+                vectors_config=VectorParams(size=embeddings.embedding_dim(), distance=Distance.COSINE),
             )
             await self._client.create_payload_index(
                 collection_name=self._collection,
@@ -140,7 +141,8 @@ async def get_vector_store() -> VectorStore:
         candidate = QdrantVectorStore(
             host=settings.qdrant_host,
             port=settings.qdrant_port,
-            collection=settings.qdrant_collection,
+            # One collection per embedding backend: their vectors are incompatible.
+            collection=f"{settings.qdrant_collection}_{embeddings.active_backend()}",
         )
         await candidate.ensure_collection()
         _store = candidate

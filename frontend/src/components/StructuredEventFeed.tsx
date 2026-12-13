@@ -1,4 +1,4 @@
-import type { Clarification, StreamEvent } from "../hooks/useMeetingStream";
+import type { Clarification, StreamEvent } from "../lib/meetingState";
 
 const PRIORITY_STYLES: Record<string, string> = {
   high: "bg-rose-100 text-rose-800",
